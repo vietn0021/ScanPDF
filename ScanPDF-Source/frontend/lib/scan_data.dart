@@ -383,6 +383,18 @@ Future<Uint8List> _pdf(_PdfInput input) {
   return document.save();
 }
 
+enum ScanFileFormat {
+  pdf('pdf', 'application/pdf'),
+  textPdf('pdf', 'application/pdf'),
+  word(
+    'docx',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  );
+
+  const ScanFileFormat(this.extension, this.mimeType);
+  final String extension, mimeType;
+}
+
 class SavedScan {
   const SavedScan({
     required this.id,
@@ -393,13 +405,16 @@ class SavedScan {
     this.paper = PdfPaper.a4,
     this.searchable = false,
     this.imported = false,
+    this.format = ScanFileFormat.pdf,
   });
   final String id, name;
   final DateTime created;
   final int count, size;
   final PdfPaper paper;
   final bool searchable, imported;
-  String get filename => '$name.pdf';
+  final ScanFileFormat format;
+  bool get isWord => format == ScanFileFormat.word;
+  String get filename => '$name.${format.extension}';
   SavedScan rename(String value) => SavedScan(
     id: id,
     name: value,
@@ -409,6 +424,7 @@ class SavedScan {
     paper: paper,
     searchable: searchable,
     imported: imported,
+    format: format,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -419,6 +435,7 @@ class SavedScan {
     'paper': paper.name,
     if (searchable) 'searchable': true,
     if (imported) 'imported': true,
+    if (format != ScanFileFormat.pdf) 'format': format.name,
   };
   factory SavedScan.fromJson(Map<String, dynamic> j) => SavedScan(
     id: j['id'],
@@ -428,6 +445,10 @@ class SavedScan {
     size: j['size'],
     searchable: j['searchable'] == true,
     imported: j['imported'] == true,
+    format: ScanFileFormat.values.firstWhere(
+      (format) => format.name == j['format'],
+      orElse: () => ScanFileFormat.pdf,
+    ),
     paper: PdfPaper.values.firstWhere(
       (paper) => paper.name == j['paper'],
       orElse: () => PdfPaper.a4,
@@ -528,11 +549,19 @@ class ScanStore {
   Future<String> documentDirectory() async =>
       (await getApplicationDocumentsDirectory()).path;
 
-  Future<File> _file(String key) async =>
-      File('${await documentDirectory()}/$key');
+  Future<File> _file(String key) async {
+    if (key.endsWith('-document.docx')) {
+      final support = await getApplicationSupportDirectory();
+      return File('${support.path}/scanpdf-word/$key');
+    }
+    return File('${await documentDirectory()}/$key');
+  }
 
-  Future<File> pdfFile(String owner, SavedScan doc) =>
-      _file(_key(owner, doc, 'document.pdf'));
+  String _documentKey(String owner, SavedScan doc) =>
+      _key(owner, doc, 'document.${doc.format.extension}');
+
+  Future<File> documentFile(String owner, SavedScan doc) =>
+      _file(_documentKey(owner, doc));
   Future<void> _write(String key, Uint8List bytes) async {
     if (inMemory) {
       _memory[key] = bytes;
@@ -541,7 +570,11 @@ class ScanStore {
         throw const FileSystemException('Không thể lưu tệp');
       }
     } else {
-      await (await _file(key)).writeAsBytes(bytes, flush: true);
+      final file = await _file(key);
+      if (key.endsWith('-document.docx')) {
+        await file.parent.create(recursive: true);
+      }
+      await file.writeAsBytes(bytes, flush: true);
     }
   }
 
@@ -570,19 +603,25 @@ class ScanStore {
     }
   }
 
-  Future<Uint8List> pdf(String owner, SavedScan doc) =>
-      _read(_key(owner, doc, 'document.pdf'));
+  Future<Uint8List> document(String owner, SavedScan doc) =>
+      _read(_documentKey(owner, doc));
+  Future<Uint8List> pdf(String owner, SavedScan doc) {
+    if (doc.isWord) throw ArgumentError('Tệp Word không phải PDF');
+    return document(owner, doc);
+  }
+
   Future<Uint8List> page(String owner, SavedScan doc, int index) =>
       _read(_key(owner, doc, 'page-$index.jpg'));
   Future<SavedScan> save(
     String owner,
     String name,
     List<Uint8List> pages,
-    Uint8List pdf, {
+    Uint8List bytes, {
     PdfPaper paper = PdfPaper.a4,
     bool searchable = false,
     bool imported = false,
     int? pageCount,
+    ScanFileFormat format = ScanFileFormat.pdf,
   }) async {
     final now = DateTime.now();
     final doc = SavedScan(
@@ -590,17 +629,18 @@ class ScanStore {
       name: name,
       created: now,
       count: pageCount ?? pages.length,
-      size: pdf.length,
+      size: bytes.length,
       paper: paper,
       searchable: searchable,
       imported: imported,
+      format: format,
     );
     final keys = [
-      _key(owner, doc, 'document.pdf'),
+      _documentKey(owner, doc),
       for (var i = 0; i < pages.length; i++) _key(owner, doc, 'page-$i.jpg'),
     ];
     try {
-      await _write(keys.first, pdf);
+      await _write(keys.first, bytes);
       for (var i = 0; i < pages.length; i++) {
         await _write(keys[i + 1], pages[i]);
       }
@@ -629,7 +669,7 @@ class ScanStore {
     for (var i = 0; i < (doc.imported ? 1 : doc.count); i++) {
       await _remove(_key(owner, doc, 'page-$i.jpg'));
     }
-    await _remove(_key(owner, doc, 'document.pdf'));
+    await _remove(_documentKey(owner, doc));
     await _writeList(owner, list(owner).where((d) => d.id != doc.id).toList());
   }
 }

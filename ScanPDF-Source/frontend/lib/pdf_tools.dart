@@ -308,7 +308,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
     final added = sources.map((source) => source.saved?.id).toSet();
     final docs = widget.store
         .list(widget.owner)
-        .where((doc) => singleFile || !added.contains(doc.id))
+        .where((doc) => !doc.isWord && (singleFile || !added.contains(doc.id)))
         .toList();
     if (docs.isEmpty) {
       notice(context, 'Không có PDF nào trong thư viện để chọn.');

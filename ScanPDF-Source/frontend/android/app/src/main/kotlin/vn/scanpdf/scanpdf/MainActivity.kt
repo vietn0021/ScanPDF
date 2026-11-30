@@ -1,12 +1,14 @@
 package vn.scanpdf.scanpdf
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.os.Bundle
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -16,10 +18,14 @@ import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.max
 
+class WordFileProvider : FileProvider()
+
 class MainActivity : FlutterActivity() {
     private companion object {
         const val SAVE_PDF = 6428
+        const val WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         val storedPdf = Regex("scanpdf-[A-Za-z0-9_=-]+-[a-fA-F0-9-]+-document\\.pdf")
+        val storedWord = Regex("scanpdf-[A-Za-z0-9_=-]+-[a-fA-F0-9-]+-document\\.docx")
     }
     private var pendingSave: Pair<File, MethodChannel.Result>? = null
     private var inbox: ShareInbox? = null
@@ -40,10 +46,8 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.scanpdf/storage")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "saveCopy", "saveTextDocument" -> saveCopy(
-                        call.argument("path"), call.argument("filename"),
-                        call.method == "saveTextDocument", result
-                    )
+                    "saveCopy" -> saveCopy(call.argument("path"), call.argument("filename"), result)
+                    "openWord" -> openWord(call.argument("path"), call.argument("filename"), result)
                     else -> result.notImplemented()
                 }
             }
@@ -83,32 +87,47 @@ class MainActivity : FlutterActivity() {
         inbox?.receive(intent)
     }
 
-    private fun saveCopy(path: String?, filename: String?, textExport: Boolean, result: MethodChannel.Result) {
+    private fun storedFile(path: String?, filename: String): Pair<File, String> {
+        require(path != null && filename.length <= 105)
+        require(filename.none { it.isISOControl() || it == '/' || it == '\\' })
+        val file = File(path).canonicalFile
+        require(file.isFile)
+        val mime = when {
+            filename.endsWith(".pdf") && storedPdf.matches(file.name) &&
+                file.parentFile == File(PathUtils.getDataDirectory(this)).canonicalFile -> "application/pdf"
+            filename.endsWith(".docx") && storedWord.matches(file.name) &&
+                file.parentFile == File(filesDir, "scanpdf-word").canonicalFile -> WORD_MIME
+            else -> error("Invalid document")
+        }
+        return file to mime
+    }
+
+    private fun openWord(path: String?, filename: String?, result: MethodChannel.Result) {
+        try {
+            requireNotNull(filename)
+            val (file, mime) = storedFile(path, filename)
+            require(mime == WORD_MIME)
+            val uri = FileProvider.getUriForFile(this, "$packageName.documents", file, filename)
+            startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+            result.success(true)
+        } catch (_: ActivityNotFoundException) {
+            result.success(false)
+        } catch (_: Exception) {
+            result.error("OPEN_FAILED", null, null)
+        }
+    }
+
+    private fun saveCopy(path: String?, filename: String?, result: MethodChannel.Result) {
         if (pendingSave != null) {
             result.error("SAVE_IN_PROGRESS", null, null)
             return
         }
         try {
-            require(path != null && filename != null && filename.length <= 104)
-            require(filename.none {
-                it.isISOControl() || it == '/' || it == '\\'
-            })
-            val file = File(path).canonicalFile
-            require(file.isFile)
-            val mime = if (textExport) {
-                val folder = file.parentFile ?: error("Missing export directory")
-                require(folder.parentFile == cacheDir.canonicalFile && folder.name.startsWith("scanpdf-text-"))
-                when {
-                    file.name == "document.docx" && filename.endsWith(".docx") ->
-                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    file.name == "document.pdf" && filename.endsWith(".pdf") -> "application/pdf"
-                    else -> error("Unsupported document type")
-                }
-            } else {
-                val root = File(PathUtils.getDataDirectory(this)).canonicalFile
-                require(filename.endsWith(".pdf") && file.parentFile == root && storedPdf.matches(file.name))
-                "application/pdf"
-            }
+            requireNotNull(filename)
+            val (file, mime) = storedFile(path, filename)
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = mime

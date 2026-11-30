@@ -1,13 +1,11 @@
-import 'dart:io';
-
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 
 import 'common.dart';
 import 'ocr.dart';
 import 'online/session_store.dart';
+import 'pdf_tools.dart' show openPdf, pdfPageJpeg;
 import 'scan_data.dart';
 import 'text_document.dart';
 
@@ -16,10 +14,14 @@ class TextExportScreen extends StatefulWidget {
     super.key,
     required this.pages,
     required this.session,
+    required this.store,
+    required this.owner,
   });
 
   final List<ScanPage> pages;
   final OnlineSession session;
+  final ScanStore store;
+  final String owner;
 
   @override
   State<TextExportScreen> createState() => _TextExportScreenState();
@@ -194,10 +196,8 @@ class _TextExportScreenState extends State<TextExportScreen> {
         (text: controller!.text, layout: layouts[i]),
     ];
     if (!drafts.any((draft) => draft.text.trim().isNotEmpty)) return;
-    final extension = word ? 'docx' : 'pdf';
     final day = DateTime.now().toIso8601String().substring(0, 10);
     setState(() => saving = true);
-    Directory? temporary;
     try {
       final bytes = word
           ? createTextWord(drafts, family: family)
@@ -206,32 +206,37 @@ class _TextExportScreenState extends State<TextExportScreen> {
               family: family,
               imported: pdfFonts[family],
             );
-      temporary = await (await getTemporaryDirectory()).createTemp(
-        'scanpdf-text-',
+      final thumbnails = <Uint8List>[];
+      var pageCount = 0;
+      if (!word) {
+        final pdf = await openPdf(bytes);
+        try {
+          pageCount = pdf.pages.length;
+          thumbnails.add(await pdfPageJpeg(pdf.pages.first, maxSide: 360));
+        } finally {
+          await pdf.dispose();
+        }
+      }
+      await widget.store.save(
+        widget.owner,
+        'Văn bản $day',
+        thumbnails,
+        bytes,
+        format: word ? ScanFileFormat.word : ScanFileFormat.textPdf,
+        imported: !word,
+        searchable: !word,
+        pageCount: pageCount,
       );
-      final file = File('${temporary.path}/document.$extension');
-      await file.writeAsBytes(bytes, flush: true);
-      if (!mounted) return;
-      final ok = await const MethodChannel('vn.scanpdf/storage')
-          .invokeMethod<bool>('saveTextDocument', {
-            'path': file.path,
-            'filename': 'Văn bản $day.$extension',
-          });
-      if (mounted && ok == true) {
+      if (mounted) {
         setState(() => changed = false);
         notice(
           context,
-          'Đã lưu ${word ? 'tệp Word' : 'PDF văn bản'} vào thư mục đã chọn.',
+          'Đã lưu ${word ? 'tệp Word' : 'PDF văn bản'} trong mục Tệp.',
         );
       }
     } catch (_) {
       if (mounted) notice(context, 'Không thể xuất văn bản. Vui lòng thử lại.');
     } finally {
-      try {
-        await temporary?.delete(recursive: true);
-      } on FileSystemException {
-        // Android can reclaim the private cache if the directory is in use.
-      }
       if (mounted) setState(() => saving = false);
     }
   }

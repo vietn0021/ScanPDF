@@ -33,9 +33,14 @@ enum DocAction { open, rename, share, saveCopy, delete }
 List<PopupMenuEntry<DocAction>> documentMenu({
   bool includeOpen = true,
   bool includeSave = false,
+  bool word = false,
 }) => [
   if (includeOpen)
-    _fileMenuItem(DocAction.open, Icons.picture_as_pdf_outlined, 'Mở PDF'),
+    _fileMenuItem(
+      DocAction.open,
+      word ? Icons.description_outlined : Icons.picture_as_pdf_outlined,
+      word ? 'Mở Word' : 'Mở PDF',
+    ),
   _fileMenuItem(DocAction.rename, Icons.edit_outlined, 'Đổi tên'),
   _fileMenuItem(DocAction.share, Icons.share_outlined, 'Chia sẻ'),
   if (includeSave && canSaveCopy)
@@ -77,17 +82,22 @@ bool validName(String name) =>
     !RegExp(r'[<>:"/\\|?*\x00-\x1f]').hasMatch(name) &&
     name.trim() != '.' &&
     name.trim() != '..';
-String bareName(String name) => name
-    .trim()
-    .replaceFirst(RegExp(r'\.pdf$', caseSensitive: false), '')
-    .trim();
+String bareName(String name, {String extension = 'pdf'}) {
+  final value = name.trim();
+  return value.toLowerCase().endsWith('.$extension')
+      ? value.substring(0, value.length - extension.length - 1).trimRight()
+      : value;
+}
 
-Future<String?> requestName(BuildContext context, String current) =>
-    showDialog<String>(context: context, builder: (_) => _NameDialog(current));
+Future<String?> requestName(BuildContext context, SavedScan doc) =>
+    showDialog<String>(
+      context: context,
+      builder: (_) => _NameDialog(doc.name, doc.format.extension),
+    );
 
 class _NameDialog extends StatefulWidget {
-  const _NameDialog(this.current);
-  final String current;
+  const _NameDialog(this.current, this.extension);
+  final String current, extension;
   @override
   State<_NameDialog> createState() => _NameDialogState();
 }
@@ -103,7 +113,7 @@ class _NameDialogState extends State<_NameDialog> {
 
   void submit() {
     if (form.currentState!.validate()) {
-      Navigator.pop(context, bareName(input.text));
+      Navigator.pop(context, bareName(input.text, extension: widget.extension));
     }
   }
 
@@ -115,12 +125,14 @@ class _NameDialogState extends State<_NameDialog> {
       child: TextFormField(
         controller: input,
         autofocus: true,
-        decoration: const InputDecoration(
+        decoration: InputDecoration(
           labelText: 'Tên tài liệu',
-          suffixText: '.pdf',
+          suffixText: '.${widget.extension}',
         ),
         validator: (v) =>
-            validName(bareName(v ?? '')) ? null : 'Tên tài liệu không hợp lệ',
+            validName(bareName(v ?? '', extension: widget.extension))
+            ? null
+            : 'Tên tài liệu không hợp lệ',
         onFieldSubmitted: (_) => submit(),
       ),
     ),
@@ -154,14 +166,17 @@ Future<void> shareScan(
       // share_plus uses the actual basename for an Android filesystem path.
       final root = await getTemporaryDirectory();
       staging = await root.createTemp('scanpdf-share-');
-      final source = await store.pdfFile(owner, doc);
-      final name = sharedPdfFilename(doc.name);
+      final source = await store.documentFile(owner, doc);
+      final name = sharedDocumentFilename(
+        doc.name,
+        extension: doc.format.extension,
+      );
       final copy = await source.copy('${staging.path}/$name');
-      file = XFile(copy.path, mimeType: 'application/pdf');
+      file = XFile(copy.path, mimeType: doc.format.mimeType);
     } else {
       file = XFile.fromData(
-        await store.pdf(owner, doc),
-        mimeType: 'application/pdf',
+        await store.document(owner, doc),
+        mimeType: doc.format.mimeType,
         name: doc.filename,
       );
     }
@@ -182,7 +197,7 @@ Future<void> shareScan(
       messenger.hideCurrentSnackBar();
       messenger.showSnackBar(
         SnackBar(
-          content: const Text('Không thể chia sẻ tệp PDF'),
+          content: const Text('Không thể chia sẻ tệp'),
           action: SnackBarAction(
             label: 'Thử lại',
             onPressed: () => shareScan(context, store, owner, doc),
@@ -199,17 +214,25 @@ Future<void> shareScan(
   }
 }
 
-String sharedPdfFilename(String title) {
-  if (!validName(title)) return 'Tài liệu.pdf';
+String sharedDocumentFilename(String title, {String extension = 'pdf'}) {
+  final suffix = '.$extension';
+  if (!validName(title)) return 'Tài liệu$suffix';
   final name = StringBuffer();
   var length = 0;
   for (final character in title.characters) {
     length += utf8.encode(character).length;
-    if (length > 251) break;
+    if (length > 255 - suffix.length) break;
     name.write(character);
   }
-  return name.isEmpty ? 'Tài liệu.pdf' : '$name.pdf';
+  return name.isEmpty ? 'Tài liệu$suffix' : '$name$suffix';
 }
+
+String _documentSummary(SavedScan doc) => [
+  if (doc.isWord) 'Word',
+  if (doc.format == ScanFileFormat.textPdf) 'PDF văn bản',
+  if (!doc.isWord) '${doc.count} trang',
+  fileSize(doc.size),
+].join(' • ');
 
 Future<bool> showShareSheet(
   BuildContext context,
@@ -231,11 +254,13 @@ Future<bool> showShareSheet(
               Panel(
                 child: ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const IconBadge(Icons.picture_as_pdf_outlined),
-                  title: Text(doc.filename),
-                  subtitle: Text(
-                    'PDF • ${fileSize(doc.size)} • ${doc.count} trang',
+                  leading: IconBadge(
+                    doc.isWord
+                        ? Icons.description_outlined
+                        : Icons.picture_as_pdf_outlined,
                   ),
+                  title: Text(doc.filename),
+                  subtitle: Text(_documentSummary(doc)),
                 ),
               ),
               const SizedBox(height: 12),
@@ -492,6 +517,10 @@ class _HomeScreenState extends State<HomeScreen> {
     if (busy) return;
     switch (action) {
       case DocAction.open:
+        if (doc.isWord) {
+          await openSavedWord(context, widget.store, widget.owner, doc);
+          return;
+        }
         await screen<void>(
           context,
           PdfViewer(store: widget.store, owner: widget.owner, initial: doc),
@@ -502,7 +531,7 @@ class _HomeScreenState extends State<HomeScreen> {
       case DocAction.saveCopy:
         await saveScanCopy(context, widget.store, widget.owner, doc);
       case DocAction.rename:
-        final name = await requestName(context, doc.name);
+        final name = await requestName(context, doc);
         if (!mounted || name == null || name == doc.name) return;
         await change(
           () => widget.store.rename(widget.owner, doc, name),
@@ -939,7 +968,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: SectionTitle(
                         'Tệp đã xuất',
                         subtitle:
-                            '${docs.length} PDF · ${fileSize(docs.fold<int>(0, (sum, doc) => sum + doc.size))}',
+                            '${docs.length} tệp · ${fileSize(docs.fold<int>(0, (sum, doc) => sum + doc.size))}',
                       ),
                     ),
                     IconButton(
@@ -998,7 +1027,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ? 'Chưa có tài liệu'
                           : 'Không tìm thấy tài liệu',
                       message: docs.isEmpty
-                          ? 'PDF đã lưu sẽ xuất hiện ở đây.'
+                          ? 'Word và PDF đã lưu sẽ xuất hiện ở đây.'
                           : 'Thử tìm bằng tên khác.',
                     ),
                   ),
@@ -1319,20 +1348,29 @@ class _DocumentThumbnailState extends State<_DocumentThumbnail> {
   late final thumbnail = widget.store.page(widget.owner, widget.doc, 0);
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<Uint8List>(
-    future: thumbnail,
-    builder: (_, snapshot) => snapshot.hasData
-        ? Image.memory(
-            snapshot.data!,
-            fit: widget.fit,
-            cacheWidth: widget.cacheWidth,
-          )
-        : Icon(
-            Icons.picture_as_pdf_outlined,
-            color: accent,
-            size: widget.iconSize,
-          ),
-  );
+  Widget build(BuildContext context) {
+    if (widget.doc.isWord) {
+      return Icon(
+        Icons.description_outlined,
+        color: accent,
+        size: widget.iconSize,
+      );
+    }
+    return FutureBuilder<Uint8List>(
+      future: thumbnail,
+      builder: (_, snapshot) => snapshot.hasData
+          ? Image.memory(
+              snapshot.data!,
+              fit: widget.fit,
+              cacheWidth: widget.cacheWidth,
+            )
+          : Icon(
+              Icons.picture_as_pdf_outlined,
+              color: accent,
+              size: widget.iconSize,
+            ),
+    );
+  }
 }
 
 class GridDocCard extends StatelessWidget {
@@ -1380,7 +1418,7 @@ class GridDocCard extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                   Text(
-                    '${doc.count} trang • ${fileSize(doc.size)}',
+                    _documentSummary(doc),
                     style: const TextStyle(fontSize: 12, color: muted),
                   ),
                   const Text(
@@ -1392,7 +1430,8 @@ class GridDocCard extends StatelessWidget {
             ),
             PopupMenuButton<DocAction>(
               tooltip: 'Tùy chọn tài liệu',
-              itemBuilder: (_) => documentMenu(includeSave: !store.inMemory),
+              itemBuilder: (_) =>
+                  documentMenu(includeSave: !store.inMemory, word: doc.isWord),
               onSelected: onAction,
             ),
           ],
@@ -1465,7 +1504,7 @@ class DocCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${doc.count} trang  •  ${fileSize(doc.size)}  •  $date',
+                      '${_documentSummary(doc)} • $date',
                       style: const TextStyle(fontSize: 12, color: muted),
                     ),
                     const SizedBox(height: 5),
@@ -1482,7 +1521,10 @@ class DocCard extends StatelessWidget {
               ),
               PopupMenuButton<DocAction>(
                 tooltip: 'Tùy chọn tài liệu',
-                itemBuilder: (_) => documentMenu(includeSave: !store.inMemory),
+                itemBuilder: (_) => documentMenu(
+                  includeSave: !store.inMemory,
+                  word: doc.isWord,
+                ),
                 onSelected: onAction,
               ),
             ],
@@ -1631,7 +1673,9 @@ class _PdfViewerState extends State<PdfViewer> {
               leading: const Icon(Icons.description_outlined),
               title: const Text('Định dạng'),
               subtitle: Text(
-                doc.imported
+                doc.format == ScanFileFormat.textPdf
+                    ? 'PDF văn bản • ${doc.paper.label}'
+                    : doc.imported
                     ? 'PDF nhập từ tệp'
                     : doc.searchable
                     ? 'PDF có lớp chữ • ${doc.paper.label}'
@@ -1842,7 +1886,7 @@ class _PdfViewerState extends State<PdfViewer> {
     }
     try {
       if (action == DocAction.rename) {
-        final name = await requestName(context, doc.name);
+        final name = await requestName(context, doc);
         if (!mounted || name == null || name == doc.name) return;
         setState(() => busy = true);
         final updated = await widget.store.rename(widget.owner, doc, name);

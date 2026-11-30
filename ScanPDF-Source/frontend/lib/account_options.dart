@@ -30,7 +30,7 @@ class AccountStorage extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      'Dung lượng PDF trên máy',
+                      'Dung lượng tài liệu trên máy',
                       style: TextStyle(color: muted),
                     ),
                     Text(
@@ -50,7 +50,7 @@ class AccountStorage extends StatelessWidget {
             children: [
               Expanded(
                 child: _Stat(
-                  icon: Icons.picture_as_pdf_outlined,
+                  icon: Icons.folder_outlined,
                   value: '${documents.length}',
                   label: 'Tài liệu',
                 ),
@@ -60,7 +60,7 @@ class AccountStorage extends StatelessWidget {
                 child: _Stat(
                   icon: Icons.layers_outlined,
                   value: '$pages',
-                  label: 'Tổng số trang',
+                  label: 'Số trang PDF',
                 ),
               ),
             ],
@@ -150,7 +150,7 @@ class _StorageDetails extends StatelessWidget {
             icon: Icons.folder_open_outlined,
             title: 'Chưa có tài liệu',
             message:
-                'PDF đã lưu sẽ xuất hiện tại đây cùng dung lượng từng tệp.',
+                'Tệp đã lưu sẽ xuất hiện tại đây cùng dung lượng từng tệp.',
           )
         : ListView.separated(
             padding: const EdgeInsets.all(16),
@@ -161,19 +161,21 @@ class _StorageDetails extends StatelessWidget {
                 return const InfoStrip(
                   icon: Icons.info_outline,
                   text:
-                      'Dung lượng dưới đây chỉ tính các tệp PDF, chưa gồm ảnh xem trước.',
+                      'Dung lượng tính theo tệp đã lưu, chưa gồm ảnh xem trước.',
                 );
               }
               final doc = documents[index - 1];
               return Panel(
                 padding: EdgeInsets.zero,
                 child: ListTile(
-                  leading: const Icon(
-                    Icons.picture_as_pdf_outlined,
+                  leading: Icon(
+                    doc.isWord
+                        ? Icons.description_outlined
+                        : Icons.picture_as_pdf_outlined,
                     color: accent,
                   ),
                   title: Text(doc.filename),
-                  subtitle: Text('${doc.count} trang'),
+                  subtitle: Text(doc.isWord ? 'Word' : '${doc.count} trang'),
                   trailing: Text(fileSize(doc.size)),
                 ),
               );

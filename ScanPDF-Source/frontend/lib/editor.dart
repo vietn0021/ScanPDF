@@ -308,7 +308,12 @@ class _PagesScreenState extends State<PagesScreen> {
     }
     await screen<void>(
       context,
-      TextExportScreen(pages: List.of(pages), session: session),
+      TextExportScreen(
+        pages: List.of(pages),
+        session: session,
+        store: widget.store,
+        owner: widget.owner,
+      ),
     );
   }
 

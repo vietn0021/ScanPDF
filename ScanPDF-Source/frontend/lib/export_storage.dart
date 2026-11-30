@@ -14,6 +14,28 @@ String storageLabel(ScanStore store) => store.inMemory
     ? 'Lưu trong trình duyệt'
     : 'Bộ nhớ trong của ứng dụng';
 
+Future<void> openSavedWord(
+  BuildContext context,
+  ScanStore store,
+  String owner,
+  SavedScan doc,
+) async {
+  try {
+    final file = await store.documentFile(owner, doc);
+    if (!context.mounted) return;
+    final opened = await const MethodChannel('vn.scanpdf/storage')
+        .invokeMethod<bool>('openWord', {
+          'path': file.path,
+          'filename': doc.filename,
+        });
+    if (opened == false && context.mounted) {
+      notice(context, 'Điện thoại cần ứng dụng hỗ trợ DOCX để mở tệp Word.');
+    }
+  } catch (_) {
+    if (context.mounted) notice(context, 'Không thể mở tệp Word.');
+  }
+}
+
 Future<void> saveScanCopy(
   BuildContext context,
   ScanStore store,
@@ -21,7 +43,7 @@ Future<void> saveScanCopy(
   SavedScan doc,
 ) async {
   try {
-    final file = await store.pdfFile(owner, doc);
+    final file = await store.documentFile(owner, doc);
     if (!context.mounted) return;
     final saved = await const MethodChannel('vn.scanpdf/storage')
         .invokeMethod<bool>('saveCopy', {
@@ -33,7 +55,7 @@ Future<void> saveScanCopy(
     }
   } catch (_) {
     if (context.mounted) {
-      notice(context, 'Không thể lưu bản sao PDF. Vui lòng thử lại.');
+      notice(context, 'Không thể lưu bản sao. Vui lòng thử lại.');
     }
   }
 }
@@ -53,7 +75,7 @@ class StorageLocation extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                SectionTitle('Vị trí lưu PDF', subtitle: storageLabel(store)),
+                SectionTitle('Vị trí lưu tệp', subtitle: storageLabel(store)),
                 const SizedBox(height: 12),
                 if (store.inMemory)
                   const Text(
@@ -65,7 +87,7 @@ class StorageLocation extends StatelessWidget {
                   )
                 else ...[
                   const Text(
-                    'ScanPDF ghi PDF vào thư mục dữ liệu riêng trên bộ nhớ trong. RAM phục vụ quá trình xử lý và xem tài liệu.',
+                    'ScanPDF lưu PDF và Word trong vùng dữ liệu riêng của ứng dụng.',
                   ),
                   const SizedBox(height: 8),
                   FutureBuilder<String>(
@@ -103,7 +125,7 @@ class StorageLocation extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListTile(
     leading: const IconBadge(Icons.storage_outlined),
-    title: const Text('Vị trí lưu PDF'),
+    title: const Text('Vị trí lưu tệp'),
     subtitle: Text(storageLabel(store)),
     trailing: const Icon(Icons.chevron_right),
     onTap: () => showLocation(context),

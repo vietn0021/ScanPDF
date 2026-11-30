@@ -42,11 +42,55 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('shared filenames keep the title and fit Android filesystem limits', () {
-    expect(sharedPdfFilename('Biên bản lớp'), 'Biên bản lớp.pdf');
-    expect(sharedPdfFilename('../Tài liệu'), 'Tài liệu.pdf');
-    final longFilename = sharedPdfFilename('ệ' * 100);
+    expect(sharedDocumentFilename('Biên bản lớp'), 'Biên bản lớp.pdf');
+    expect(sharedDocumentFilename('../Tài liệu'), 'Tài liệu.pdf');
+    final longFilename = sharedDocumentFilename('ệ' * 100);
     expect(longFilename, "${'ệ' * 83}.pdf");
     expect(utf8.encode(longFilename).length, lessThanOrEqualTo(255));
+    expect(
+      sharedDocumentFilename('Biên bản lớp', extension: 'docx'),
+      'Biên bản lớp.docx',
+    );
+    expect(bareName('Biên bản lớp.DOCX', extension: 'docx'), 'Biên bản lớp');
+  });
+
+  test('keeps exported Word and text PDF in the correct library', () async {
+    final data = await store();
+    const owner = 'auth:test';
+    final wordBytes = Uint8List.fromList([1, 2, 3]);
+    final pdfBytes = Uint8List.fromList([4, 5, 6]);
+    final word = await data.save(
+      owner,
+      'Văn bản',
+      [],
+      wordBytes,
+      format: ScanFileFormat.word,
+    );
+    final pdf = await data.save(
+      owner,
+      'Văn bản',
+      [paper(255, 255, 255)],
+      pdfBytes,
+      format: ScanFileFormat.textPdf,
+      imported: true,
+      searchable: true,
+      pageCount: 3,
+    );
+    final legacy = await data.save(owner, 'Bản quét', [], pdfBytes);
+    expect(data.list('other-account'), isEmpty);
+    expect(await data.document(owner, word), wordBytes);
+    expect(await data.pdf(owner, pdf), pdfBytes);
+    expect(SavedScan.fromJson(pdf.toJson()).count, 3);
+    expect(SavedScan.fromJson(pdf.toJson()).format, ScanFileFormat.textPdf);
+    expect(SavedScan.fromJson(legacy.toJson()).format, ScanFileFormat.pdf);
+    final renamed = await data.rename(owner, word, 'Ghi chú');
+    expect(SavedScan.fromJson(renamed.toJson()).filename, 'Ghi chú.docx');
+    await data.delete(owner, renamed);
+    await expectLater(data.document(owner, renamed), throwsA(isA<Exception>()));
+    expect(data.list(owner).map((doc) => doc.filename), [
+      'Bản quét.pdf',
+      'Văn bản.pdf',
+    ]);
   });
 
   for (final grid in [false, true]) {
@@ -316,16 +360,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('Tệp'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Vị trí lưu PDF'));
-      await tester.tap(find.text('Vị trí lưu PDF'));
+      await tester.ensureVisible(find.text('Vị trí lưu tệp'));
+      await tester.tap(find.text('Vị trí lưu tệp'));
       await tester.pumpAndSettle();
-      expect(find.text('Vị trí lưu PDF'), findsWidgets);
+      expect(find.text('Vị trí lưu tệp'), findsWidgets);
       expect(tester.takeException(), isNull);
 
       for (final size in [const Size(800, 1050), const Size(1050, 800)]) {
         tester.view.physicalSize = size;
         await tester.pumpAndSettle();
-        expect(find.text('Vị trí lưu PDF'), findsWidgets);
+        expect(find.text('Vị trí lưu tệp'), findsWidgets);
         expect(tester.takeException(), isNull);
       }
     },
@@ -407,8 +451,8 @@ void main() {
     await tester.tap(find.text('Tệp'));
     await tester.pumpAndSettle();
     expect(find.text('Tệp đã xuất'), findsOneWidget);
-    expect(find.text('Vị trí lưu PDF'), findsOneWidget);
-    await tester.tap(find.text('Vị trí lưu PDF'));
+    expect(find.text('Vị trí lưu tệp'), findsOneWidget);
+    await tester.tap(find.text('Vị trí lưu tệp'));
     await tester.pumpAndSettle();
     expect(
       find.text('Tài liệu của màn hình xem thử được lưu tạm trong RAM.'),
@@ -433,11 +477,21 @@ void main() {
       for (final name in ['Tài liệu A', 'Tài liệu B']) {
         await data.save(demoOwner, name, [paper(255, 255, 255)], Uint8List(5));
       }
+      await data.save(
+        demoOwner,
+        'Tệp Word',
+        [],
+        Uint8List(5),
+        format: ScanFileFormat.word,
+      );
       await data.save('other-account', 'Tệp riêng', [
         paper(255, 255, 255),
       ], Uint8List(5));
       await tester.pumpWidget(ScanPdfApp(store: data));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Tệp'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tệp Word.docx'), findsOneWidget);
       await tester.tap(find.text('Công cụ').last);
       await tester.pumpAndSettle();
 
@@ -459,6 +513,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Chọn PDF từ thư viện'), findsOneWidget);
       expect(find.text('Tệp riêng.pdf'), findsNothing);
+      expect(find.text('Tệp Word.docx'), findsNothing);
       await tester.tap(find.text('Tài liệu A.pdf'));
       await tester.pumpAndSettle();
       expect(find.text('Trang cần lấy'), findsOneWidget);
