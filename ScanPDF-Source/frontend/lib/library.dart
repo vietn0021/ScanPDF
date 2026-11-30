@@ -441,18 +441,13 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> pdfTools(PdfTool tool, {bool fromLibrary = false}) async {
+  Future<void> pdfTools(PdfTool tool) async {
     if (launching) return;
     setState(() => launching = true);
     try {
       final doc = await screen<SavedScan>(
         context,
-        PdfToolsScreen(
-          store: widget.store,
-          owner: widget.owner,
-          tool: tool,
-          startFromLibrary: fromLibrary,
-        ),
+        PdfToolsScreen(store: widget.store, owner: widget.owner, tool: tool),
       );
       if (doc != null && mounted) {
         setState(() => tab = HomeTab.files);
@@ -699,7 +694,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget toolsList(BuildContext context, {required bool hasFiles}) {
+  Widget toolsList(BuildContext context) {
     final session = accountSession(context, widget.owner);
     return ListView(
       key: const PageStorageKey(HomeTab.tools),
@@ -733,31 +728,15 @@ class _HomeScreenState extends State<HomeScreen> {
         ]),
         if (pdfToolsAvailable) ...[
           const SizedBox(height: 18),
-          toolGroup(
-            'Xử lý PDF',
-            [
-              for (final tool in PdfTool.values)
-                toolRow(
-                  tool.icon,
-                  tool.title,
-                  tool.detail,
-                  launching ? null : () => pdfTools(tool),
-                  trailing: hasFiles && tool != PdfTool.importFile
-                      ? IconButton(
-                          tooltip: '${tool.title} từ thư viện ScanPDF',
-                          onPressed: launching
-                              ? null
-                              : () => pdfTools(tool, fromLibrary: true),
-                          icon: const Icon(Icons.folder_open_outlined),
-                          color: accent,
-                        )
-                      : null,
-                ),
-            ],
-            detail: hasFiles
-                ? 'Nút thư mục mở PDF đã lưu trong ScanPDF.'
-                : null,
-          ),
+          toolGroup('Xử lý PDF', [
+            for (final tool in PdfTool.values)
+              toolRow(
+                tool.icon,
+                tool.title,
+                tool.detail,
+                launching ? null : () => pdfTools(tool),
+              ),
+          ]),
         ],
         if (session != null || !widget.owner.startsWith('auth:')) ...[
           const SizedBox(height: 18),
@@ -1094,7 +1073,7 @@ class _HomeScreenState extends State<HomeScreen> {
             constraints: const BoxConstraints(maxWidth: 920),
             child: switch (tab) {
               HomeTab.dashboard => dashboard(context, docs),
-              HomeTab.tools => toolsList(context, hasFiles: docs.isNotEmpty),
+              HomeTab.tools => toolsList(context),
               HomeTab.files => files(docs),
               HomeTab.account => AccountView(
                 store: widget.store,
@@ -1568,19 +1547,47 @@ class _PdfViewerState extends State<PdfViewer> {
   }
 
   Future<void> readCurrentPage() async {
+    if (busy) return;
+    final session = accountSession(context, widget.owner);
+    if (session == null) {
+      notice(context, 'Đăng nhập để dùng OCR trực tuyến.');
+      return;
+    }
+    final pageIndex = index;
+    setState(() => busy = true);
     try {
-      final bytes = await pageImage(index);
-      final lines = await recognizeScan(bytes);
-      if (mounted) await screen<void>(context, OcrReview(initial: lines));
-    } catch (_) {
-      if (mounted) notice(context, 'Không thể nhận dạng chữ trên trang này.');
+      if (!await confirmOcrUpload(context) || !mounted) return;
+      final bytes = doc.imported
+          ? await pdfPageJpeg(
+              (await pdfDocument()).pages[pageIndex],
+              maxSide: ocrImageMaxSide,
+              quality: ocrJpegQuality,
+            )
+          : await pageImage(pageIndex);
+      final lines = await recognizeScan(session, bytes);
+      if (mounted) {
+        await screen<void>(
+          context,
+          OcrReview(initial: lines, forExport: false),
+        );
+      }
+    } catch (failure) {
+      if (mounted) notice(context, ocrError(failure));
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
-  Future<void> openTools() async {
+  Future<void> openTools(PdfTool tool) async {
     final result = await screen<SavedScan>(
       context,
-      PdfToolsScreen(store: widget.store, owner: widget.owner, initial: doc),
+      PdfToolsScreen(
+        store: widget.store,
+        owner: widget.owner,
+        tool: tool,
+        initial: doc,
+        initialPage: index,
+      ),
     );
     if (mounted && result != null) {
       await screen<void>(
@@ -1664,7 +1671,7 @@ class _PdfViewerState extends State<PdfViewer> {
             if (ocrAvailable)
               ListTile(
                 leading: const Icon(Icons.document_scanner_outlined),
-                title: const Text('Đọc chữ trên trang này'),
+                title: const Text('OCR trang hiện tại'),
                 onTap: () {
                   Navigator.pop(sheet);
                   unawaited(readCurrentPage());
@@ -1680,14 +1687,20 @@ class _PdfViewerState extends State<PdfViewer> {
                 },
               ),
             if (pdfToolsAvailable)
-              ListTile(
-                leading: const Icon(Icons.content_cut_outlined),
-                title: const Text('Ghép hoặc trích trang'),
-                onTap: () {
-                  Navigator.pop(sheet);
-                  unawaited(openTools());
-                },
-              ),
+              for (final tool in [
+                PdfTool.mark,
+                PdfTool.compress,
+                PdfTool.merge,
+                PdfTool.extract,
+              ])
+                ListTile(
+                  leading: Icon(tool.icon),
+                  title: Text(tool.title),
+                  onTap: () {
+                    Navigator.pop(sheet);
+                    unawaited(openTools(tool));
+                  },
+                ),
             ListTile(
               leading: const Icon(Icons.print_outlined),
               title: const Text('In tài liệu · Mẫu'),
@@ -1714,18 +1727,6 @@ class _PdfViewerState extends State<PdfViewer> {
               onTap: () {
                 Navigator.pop(sheet);
                 action(DocAction.rename);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.edit_document),
-              title: const Text('Chỉnh sửa lại · Mẫu'),
-              onTap: () {
-                Navigator.pop(sheet);
-                previewFeature(
-                  context,
-                  'Chỉnh sửa lại',
-                  'Có thể chỉnh ảnh trong phiên quét trước khi xuất. Chỉnh PDF đã lưu là màn hình minh họa.',
-                );
               },
             ),
             ListTile(

@@ -139,6 +139,37 @@ void main() {
     expect(() => readPageRange('2,', 10), throwsFormatException);
   });
 
+  test('OCR reads the full scan before PDF compression', () async {
+    var calls = 0;
+    final recognized = <int, List<OcrLine>>{};
+    final result = await preparePdf(
+      pages: [ScanPage(image(1050, 1900, 255, 255, 255))],
+      paper: PdfPaper.a4,
+      marks: const PageMarks(),
+      recognized: recognized,
+      high: false,
+      compress: true,
+      fullBleed: false,
+      runOcr: true,
+      recognize: (bytes) async {
+        expect(img.JpegDecoder().startDecode(bytes)?.height, 1900);
+        calls++;
+        return [
+          (text: 'Tiếng Việt', bounds: const Rect.fromLTRB(.1, .2, .8, .3)),
+        ];
+      },
+      start: 0,
+      end: 1,
+      limitMiB: 2,
+      cancelled: (_) => false,
+    );
+
+    expect(calls, 1);
+    expect(recognized[0]?.single.text, 'Tiếng Việt');
+    expect(result?.searchable, isTrue);
+    expect(img.JpegDecoder().startDecode(result!.images.single)?.height, 1650);
+  });
+
   test(
     'export embeds watermark and only includes signature on its page',
     () async {

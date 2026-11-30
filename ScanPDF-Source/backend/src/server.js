@@ -1,4 +1,5 @@
 import {createApp} from './app.js';
+import {startOcr} from './ocr.js';
 import {supabaseServices} from './supabase.js';
 
 const {SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_SECRET_KEY, SUPABASE_EMAIL_REDIRECT_URL,
@@ -15,7 +16,8 @@ const services = supabaseServices({
   url: url.origin, publishableKey: SUPABASE_PUBLISHABLE_KEY,
   secretKey: SUPABASE_SECRET_KEY, emailRedirect: SUPABASE_EMAIL_REDIRECT_URL,
 });
-const app = createApp(services);
+const ocr = startOcr(process.env.OCR_PYTHON);
+const app = createApp({...services, ocr});
 let cleaning = false;
 async function cleanupExpiredUploads() {
   if (cleaning) return;
@@ -31,4 +33,10 @@ async function cleanupExpiredUploads() {
 }
 setInterval(cleanupExpiredUploads, 60 * 60 * 1000).unref();
 void cleanupExpiredUploads();
-app.listen(Number(PORT), HOST, () => console.log(`ScanPDF API: http://${HOST}:${PORT}/v1`));
+const server = app.listen(Number(PORT), HOST, () => console.log(`ScanPDF API: http://${HOST}:${PORT}/v1`));
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => {
+    ocr?.stop();
+    server.close();
+  });
+}

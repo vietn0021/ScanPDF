@@ -12,19 +12,24 @@ import 'scan_data.dart';
 class PdfPreview extends StatefulWidget {
   const PdfPreview({
     super.key,
-    required this.pages,
+    required this.pageCount,
+    required this.loadPage,
     required this.paper,
     required this.marks,
     required this.fullBleed,
-    required this.ocr,
-    required this.onRecognize,
+    this.initialPage = 0,
+    this.ocr = const {},
+    this.onRecognize,
+    this.saveLabel = 'Áp dụng',
   });
-  final List<ScanPage> pages;
+  final int pageCount, initialPage;
+  final Future<Uint8List> Function(int index, int maxSide) loadPage;
   final PdfPaper paper;
   final PageMarks marks;
   final bool fullBleed;
   final Map<int, List<OcrLine>> ocr;
-  final Future<List<OcrLine>> Function(Uint8List) onRecognize;
+  final Future<List<OcrLine>> Function(int index)? onRecognize;
+  final String saveLabel;
 
   @override
   State<PdfPreview> createState() => _PdfPreviewState();
@@ -41,7 +46,7 @@ class _PdfPreviewState extends State<PdfPreview> {
   @override
   void initState() {
     super.initState();
-    load(0);
+    load(widget.initialPage);
   }
 
   @override
@@ -59,9 +64,7 @@ class _PdfPreviewState extends State<PdfPreview> {
       editing = false;
     });
     try {
-      final next = await decodePageImage(
-        await renderPage(widget.pages[index], maxSide: 1050),
-      );
+      final next = await decodePageImage(await widget.loadPage(index, 1050));
       if (!mounted || request != generation) {
         next.dispose();
         return;
@@ -114,19 +117,17 @@ class _PdfPreviewState extends State<PdfPreview> {
     final index = page;
     setState(() => recognizing = true);
     try {
-      final lines =
-          ocr[index] ??
-          await widget.onRecognize(
-            await renderPage(widget.pages[index], maxSide: 2000),
-          );
+      if (!ocr.containsKey(index) && !await confirmOcrUpload(context)) return;
+      if (!mounted) return;
+      final lines = ocr[index] ?? await widget.onRecognize!(index);
       if (!mounted) return;
       final result = await screen<List<OcrLine>>(
         context,
         OcrReview(initial: lines),
       );
       if (mounted && result != null) setState(() => ocr[index] = result);
-    } catch (_) {
-      if (mounted) notice(context, 'Không thể nhận dạng chữ trên trang này.');
+    } catch (failure) {
+      if (mounted) notice(context, ocrError(failure));
     } finally {
       if (mounted) setState(() => recognizing = false);
     }
@@ -338,12 +339,12 @@ class _PdfPreviewState extends State<PdfPreview> {
                 icon: const Icon(Icons.chevron_left),
               ),
               Text(
-                'Trang ${page + 1} / ${widget.pages.length}',
+                'Trang ${page + 1} / ${widget.pageCount}',
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               IconButton(
                 tooltip: 'Trang sau',
-                onPressed: page + 1 < widget.pages.length && !recognizing
+                onPressed: page + 1 < widget.pageCount && !recognizing
                     ? () => load(page + 1)
                     : null,
                 icon: const Icon(Icons.chevron_right),
@@ -373,7 +374,7 @@ class _PdfPreviewState extends State<PdfPreview> {
                   icon: const Icon(Icons.layers_outlined),
                   label: const Text('Watermark'),
                 ),
-                if (ocrAvailable)
+                if (ocrAvailable && widget.onRecognize != null)
                   OutlinedButton.icon(
                     style: actionStyle,
                     onPressed: ready ? recognize : null,
@@ -390,7 +391,7 @@ class _PdfPreviewState extends State<PdfPreview> {
         child: FilledButton.icon(
           onPressed: recognizing ? null : save,
           icon: const Icon(Icons.check),
-          label: const Text('Áp dụng'),
+          label: Text(widget.saveLabel),
         ),
       ),
     );

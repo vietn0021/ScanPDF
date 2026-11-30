@@ -7,7 +7,7 @@ import {PDFDocument} from 'pdf-lib';
 import {createApp, MAX_PDF} from '../src/app.js';
 import {ApiError, missing, unauthorized, unavailable} from '../src/errors.js';
 
-async function fixture(t, {maxHeavy, quota = Infinity} = {}) {
+async function fixture(t, {maxHeavy, quota = Infinity, ocr} = {}) {
   const a = {id: randomUUID(), email: 'a@example.com'};
   const b = {id: randomUUID(), email: 'b@example.com'};
   const rows = new Map(), files = new Map();
@@ -78,7 +78,7 @@ async function fixture(t, {maxHeavy, quota = Infinity} = {}) {
       rows.delete(row.owner_id + row.upload_id);
     },
   };
-  const server = createApp({auth, documents}, {maxHeavy}).listen(0, '127.0.0.1');
+  const server = createApp({auth, documents, ocr}, {maxHeavy}).listen(0, '127.0.0.1');
   t.after(() => new Promise(resolve => server.close(resolve)));
   await once(server, 'listening');
   const base = 'http://127.0.0.1:' + server.address().port + '/v1';
@@ -100,6 +100,34 @@ async function fixture(t, {maxHeavy, quota = Infinity} = {}) {
   };
   return {a, b, base, bytes, files, rows, request, post, upload, state};
 }
+
+test('OCR requires an active session and a bounded JPEG, and forwards bytes once', async t => {
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+  let calls = 0;
+  const result = [['Tài liệu tiếng Việt', .1, .2, .8, .3]];
+  const {base, request} = await fixture(t, {ocr: {
+    async ready() { return true; },
+    async recognize(bytes) {
+      assert.deepEqual(bytes, jpeg);
+      calls++;
+      return result;
+    },
+  }});
+  const send = (token, bytes, contentType = 'image/jpeg') => request('/ocr', token, {
+    method: 'POST', headers: {'Content-Type': contentType}, body: bytes,
+  });
+  assert.equal((await send(null, jpeg)).status, 401);
+  assert.equal((await send('alice', jpeg, 'image/png')).status, 415);
+  assert.equal((await send('alice', Buffer.from('bad jpeg'))).status, 422);
+  const response = await send('alice', jpeg);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await response.json(), {lines: result});
+  assert.deepEqual(await (await fetch(base.replace('/v1', '/health/ocr'))).json(), {
+    status: 'ok', model: 'pp-ocrv6-medium-rec-vietnamese',
+  });
+  assert.equal(calls, 1);
+});
 
 test('rejects missing length and oversized multipart before parsing', async t => {
   const {base} = await fixture(t);

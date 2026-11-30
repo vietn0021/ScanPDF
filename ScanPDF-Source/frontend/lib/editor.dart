@@ -1126,16 +1126,24 @@ class _ExportScreenState extends State<ExportScreen> {
   }
 
   Future<void> preview() async {
+    final session = accountSession(context, widget.owner);
     final result =
         await screen<({PageMarks marks, Map<int, List<OcrLine>> ocr})>(
           context,
           PdfPreview(
-            pages: widget.pages,
+            pageCount: widget.pages.length,
+            loadPage: (index, maxSide) =>
+                renderPage(widget.pages[index], maxSide: maxSide),
             paper: paper,
             marks: marks,
             fullBleed: widget.card,
             ocr: recognized,
-            onRecognize: recognizeScan,
+            onRecognize: session == null
+                ? null
+                : (index) async => recognizeScan(
+                    session,
+                    await renderOcrScan(widget.pages[index]),
+                  ),
           ),
         );
     if (result != null && mounted) {
@@ -1164,6 +1172,7 @@ class _ExportScreenState extends State<ExportScreen> {
   Future<void> create() async {
     if (busy || !form.currentState!.validate()) return;
     final filename = bareName(name.text);
+    final session = accountSession(context, widget.owner);
     setState(() {
       busy = true;
       error = null;
@@ -1173,6 +1182,16 @@ class _ExportScreenState extends State<ExportScreen> {
     });
     SavedScan doc;
     try {
+      if (runOcr &&
+          Iterable<int>.generate(
+            count,
+            (i) => start + i,
+          ).any((index) => !recognized.containsKey(index))) {
+        if (!await confirmOcrUpload(context, multiple: count > 1) || !mounted) {
+          if (mounted) setState(() => busy = false);
+          return;
+        }
+      }
       final output = await preparePdf(
         pages: widget.pages,
         paper: paper,
@@ -1182,6 +1201,9 @@ class _ExportScreenState extends State<ExportScreen> {
         compress: compress,
         fullBleed: widget.card,
         runOcr: runOcr,
+        recognize: session == null
+            ? null
+            : (bytes) => recognizeScan(session, bytes),
         start: start,
         end: end,
         limitMiB: limitMiB,
@@ -1214,14 +1236,14 @@ class _ExportScreenState extends State<ExportScreen> {
         });
       }
       return;
-    } catch (_) {
+    } catch (failure) {
       if (mounted) {
         setState(() {
           busy = false;
           error = writing
               ? 'Không thể lưu PDF trên máy. Kiểm tra dung lượng rồi thử lại.'
               : runOcr
-              ? 'Không thể xuất PDF có văn bản. Thử lại hoặc tắt nhận dạng chữ.'
+              ? '${ocrError(failure)} Tắt OCR để lưu PDF dạng ảnh.'
               : 'Không thể tạo PDF. Kiểm tra các trang ảnh hoặc thử lại.';
         });
       }
@@ -1523,13 +1545,23 @@ class _ExportScreenState extends State<ExportScreen> {
                         if (ocrAvailable)
                           SwitchListTile(
                             secondary: const Icon(Icons.text_fields),
-                            title: const Text('OCR tiếng Việt'),
+                            title: const Text('OCR tiếng Việt qua mạng'),
                             subtitle: const Text(
                               'Thêm lớp chữ tìm kiếm được trong PDF',
                             ),
                             value: runOcr,
-                            onChanged: (value) =>
-                                setState(() => runOcr = value),
+                            onChanged: (value) {
+                              if (value &&
+                                  accountSession(context, widget.owner) ==
+                                      null) {
+                                notice(
+                                  context,
+                                  'Đăng nhập để dùng OCR trực tuyến.',
+                                );
+                                return;
+                              }
+                              setState(() => runOcr = value);
+                            },
                           ),
                       ],
                     ),

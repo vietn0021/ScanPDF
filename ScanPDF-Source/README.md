@@ -69,19 +69,20 @@ Người dùng đã đăng nhập có thể đổi mật khẩu từ mục **Tà
 
 ## Triển khai Render
 
-Tạo một Web Service dùng Node từ repository này.
+Triển khai Web Service từ Dockerfile để chạy Express và PaddleOCR trên cùng dịch vụ. Model được tải khi build image.
 
 | Thiết lập | Giá trị |
 | --- | --- |
 | Root Directory | `ScanPDF-Source/backend` |
-| Build Command | `npm ci` |
-| Start Command | `node src/server.js` |
-| Health Check Path | `/health` |
-| Biến runtime | `HOST=0.0.0.0`, `NODE_VERSION=24.22.2`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` |
+| Runtime | Docker |
+| Dockerfile Path | `./Dockerfile` trong Root Directory |
+| Health Check Path | `/health/ocr` |
+| Compute | 2 CPU, 4 GB RAM |
+| Biến runtime | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` |
 
 Áp dụng migration cho đúng dự án Supabase trước khi mở API. Có thể chạy `npm.cmd run setup` từ backend trên máy phát triển với chuỗi kết nối DB đã cấu hình. Giữ `SUPABASE_DB_URL` ở môi trường chạy migration. Render cấp `PORT` và URL HTTPS của dịch vụ. [Render Web Services](https://render.com/docs/web-services) · [Cấu hình secret trên Render](https://render.com/docs/configure-environment-variables)
 
-Sau khi triển khai, kiểm tra `https://<service>.onrender.com/health` và thử đăng nhập, tải lên, tải xuống, xóa PDF với tài khoản thử. Từ thư mục `frontend`, build APK trỏ đến API HTTPS.
+Sau khi triển khai, kiểm tra `https://<service>.onrender.com/health/ocr` và thử đăng nhập, nhận dạng chữ trong PDF, tải lên và tải xuống với tài khoản thử. App chỉ gửi ảnh của trang khi người dùng xác nhận OCR. Luồng quét và lưu PDF dạng ảnh chạy trên thiết bị khi mất mạng. Từ thư mục `frontend`, build APK trỏ đến API HTTPS.
 
 ```powershell
 flutter build apk --release --dart-define=SCANPDF_API_BASE_URL=https://<service>.onrender.com/v1

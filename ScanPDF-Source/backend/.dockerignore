@@ -1,0 +1,8 @@
+*
+!package.json
+!package-lock.json
+!src/
+!src/*.js
+!ocr/
+!ocr/requirements.txt
+!ocr/worker.py

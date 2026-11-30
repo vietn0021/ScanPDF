@@ -7,6 +7,9 @@ import 'package:pdfrx_engine/pdfrx_engine.dart' as engine;
 
 import 'common.dart';
 import 'library.dart' show bareName, validName;
+import 'pdf_canvas.dart';
+import 'pdf_mutations_stub.dart' if (dart.library.io) 'pdf_mutations.dart';
+import 'pdf_preview.dart';
 import 'scan_data.dart';
 
 bool get pdfToolsAvailable =>
@@ -76,7 +79,11 @@ Future<Uint8List> assemblePdfPages(List<engine.PdfPage> pages) async {
   }
 }
 
-Future<Uint8List> pdfPageJpeg(engine.PdfPage page, {int maxSide = 1440}) async {
+Future<Uint8List> pdfPageJpeg(
+  engine.PdfPage page, {
+  int maxSide = 1440,
+  int quality = 86,
+}) async {
   if (!page.width.isFinite ||
       !page.height.isFinite ||
       page.width <= 0 ||
@@ -97,23 +104,25 @@ Future<Uint8List> pdfPageJpeg(engine.PdfPage page, {int maxSide = 1440}) async {
       pixels: Uint8List.fromList(rendered.pixels),
       width: rendered.width,
       height: rendered.height,
+      quality: quality,
     ));
   } finally {
     rendered.dispose();
   }
 }
 
-Uint8List _encodePdfPage(({Uint8List pixels, int width, int height}) page) =>
-    img.encodeJpg(
-      img.Image.fromBytes(
-        width: page.width,
-        height: page.height,
-        bytes: page.pixels.buffer,
-        numChannels: 4,
-        order: img.ChannelOrder.bgra,
-      ),
-      quality: 86,
-    );
+Uint8List _encodePdfPage(
+  ({Uint8List pixels, int width, int height, int quality}) page,
+) => img.encodeJpg(
+  img.Image.fromBytes(
+    width: page.width,
+    height: page.height,
+    bytes: page.pixels.buffer,
+    numChannels: 4,
+    order: img.ChannelOrder.bgra,
+  ),
+  quality: page.quality,
+);
 
 Future<Uint8List> _readFile(XFile file, int expected) async {
   final content = Uint8List(expected);
@@ -133,10 +142,11 @@ Future<Uint8List> _readFile(XFile file, int expected) async {
 }
 
 class _PdfSource {
-  const _PdfSource(this.name, this.length, this.read);
+  const _PdfSource(this.name, this.length, this.read, {this.saved});
   final String name;
   final Future<int> Function() length;
   final Future<Uint8List> Function(int expected) read;
+  final SavedScan? saved;
 }
 
 enum PdfTool {
@@ -150,6 +160,16 @@ enum PdfTool {
     'Trích trang PDF',
     'Tạo PDF riêng từ các trang đã chọn',
     Icons.content_cut,
+  ),
+  mark(
+    'Ký tay và watermark',
+    'Thêm chữ ký viết tay hoặc watermark và lưu bản sao',
+    Icons.draw_outlined,
+  ),
+  compress(
+    'Nén PDF',
+    'Giảm dung lượng ảnh trong PDF và lưu bản sao nhỏ hơn',
+    Icons.compress,
   );
 
   const PdfTool(this.title, this.detail, this.icon);
@@ -162,15 +182,15 @@ class PdfToolsScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.owner,
+    required this.tool,
     this.initial,
-    this.tool,
-    this.startFromLibrary = false,
+    this.initialPage = 0,
   });
   final ScanStore store;
   final String owner;
   final SavedScan? initial;
-  final PdfTool? tool;
-  final bool startFromLibrary;
+  final PdfTool tool;
+  final int initialPage;
 
   @override
   State<PdfToolsScreen> createState() => _PdfToolsScreenState();
@@ -183,7 +203,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
   bool busy = false, choosing = false;
   String? error;
 
-  bool get singleFile => widget.tool != null && widget.tool != PdfTool.merge;
+  bool get singleFile => widget.tool != PdfTool.merge;
   int get sourceLimit => singleFile ? 1 : 8;
   bool get canChoose =>
       !busy && !choosing && (singleFile || sources.length < sourceLimit);
@@ -197,20 +217,27 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
     super.initState();
     if (widget.initial case final doc?) {
       sources.add(fromLibrary(doc));
-      name.text = '${doc.name} - bản sao';
-    } else if (widget.tool != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          pick(fromLibrary: widget.startFromLibrary, firstPick: true);
-        }
-      });
+      name.text = outputName(doc.name);
     }
+  }
+
+  String outputName(String source) {
+    final suffix = switch (widget.tool) {
+      PdfTool.importFile => '',
+      PdfTool.mark => ' - đã đánh dấu',
+      PdfTool.compress => ' - đã nén',
+      _ => ' - bản sao',
+    };
+    final stem = source.characters.take(80).toString();
+    final value = '$stem$suffix';
+    return validName(value) ? value : 'Tài liệu$suffix';
   }
 
   _PdfSource fromLibrary(SavedScan doc) => _PdfSource(
     doc.filename,
     () async => doc.size,
     (_) => widget.store.pdf(widget.owner, doc),
+    saved: doc,
   );
 
   @override
@@ -229,13 +256,13 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       }
       sources.addAll(items.take(sourceLimit - sources.length));
       if (sources.isNotEmpty && name.text.trim().isEmpty) {
-        name.text = '${bareName(sources.first.name)} - bản sao';
+        name.text = outputName(bareName(sources.first.name));
       }
       error = null;
     });
   }
 
-  Future<void> pick({bool fromLibrary = false, bool firstPick = false}) async {
+  Future<void> pick({bool fromLibrary = false}) async {
     if (!canChoose) return;
     setState(() => choosing = true);
     try {
@@ -248,11 +275,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
         );
         return;
       }
-      if (picked.isNotEmpty) {
-        add(picked);
-      } else if (firstPick && ModalRoute.of(context)?.isCurrent == true) {
-        Navigator.pop(context);
-      }
+      if (picked.isNotEmpty) add(picked);
     } catch (_) {
       if (mounted) setState(() => error = 'Không thể mở trình chọn tệp.');
     } finally {
@@ -282,9 +305,16 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
   }
 
   Future<List<_PdfSource>> pickLibrary() async {
-    final docs = widget.store.list(widget.owner);
-    if (docs.isEmpty) return [];
-    final multiple = widget.tool == PdfTool.merge;
+    final added = sources.map((source) => source.saved?.id).toSet();
+    final docs = widget.store
+        .list(widget.owner)
+        .where((doc) => singleFile || !added.contains(doc.id))
+        .toList();
+    if (docs.isEmpty) {
+      notice(context, 'Không có PDF nào trong thư viện để chọn.');
+      return [];
+    }
+    final multiple = !singleFile;
     final room = sourceLimit - sources.length;
     final selected = <SavedScan>[];
     final items = await showModalBottomSheet<List<SavedScan>>(
@@ -379,6 +409,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
     final inputs = <engine.PdfDocument>[];
     try {
       var bytesTotal = 0;
+      Uint8List? importBytes;
       final selections = <List<int>>[];
       var pageCount = 0;
       for (final source in sources) {
@@ -398,15 +429,14 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
         bytesTotal += length;
         final input = await openPdf(bytes);
         inputs.add(input);
+        if (widget.tool == PdfTool.importFile) importBytes = bytes;
         if (input.isEncrypted) {
           throw const FormatException(
             'Hãy chọn PDF không được khóa bằng mật khẩu.',
           );
         }
         final selected = readPageRange(
-          sources.length == 1 && widget.tool != PdfTool.importFile
-              ? range.text
-              : '',
+          widget.tool == PdfTool.extract ? range.text : '',
           input.pages.length,
         );
         pageCount += selected.length;
@@ -415,14 +445,58 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
         }
         selections.add(selected);
       }
-      final pdf = await rebuildPdf(selections, inputs);
-      if (pdf.length > _fileLimit) {
-        throw const FormatException('PDF kết quả vượt 40 MiB.');
+      final input = inputs.first;
+      final Uint8List pdf;
+      switch (widget.tool) {
+        case PdfTool.mark:
+          if (!mounted) return;
+          final edits =
+              await screen<({PageMarks marks, Map<int, List<OcrLine>> ocr})>(
+                context,
+                PdfPreview(
+                  pageCount: pageCount,
+                  initialPage:
+                      widget.initial != null &&
+                          sources.single.saved?.id == widget.initial!.id
+                      ? widget.initialPage.clamp(0, pageCount - 1)
+                      : 0,
+                  loadPage: (index, maxSide) =>
+                      pdfPageJpeg(input.pages[index], maxSide: maxSide),
+                  paper: PdfPaper.original,
+                  fullBleed: true,
+                  marks: const PageMarks(),
+                  saveLabel: 'Áp dụng và lưu bản sao',
+                ),
+              );
+          if (!mounted || edits == null) return;
+          if (edits.marks.watermark == null && edits.marks.signatures.isEmpty) {
+            throw const FormatException('Hãy thêm chữ ký hoặc watermark.');
+          }
+          pdf = await applyPdfMarks(input, edits.marks);
+        case PdfTool.compress:
+          pdf = await compressPdf(input);
+          if (pdf.length >= bytesTotal) {
+            throw const FormatException(
+              'Không thể giảm thêm dung lượng của tệp này.',
+            );
+          }
+        case PdfTool.importFile:
+          pdf = importBytes!;
+        case PdfTool.merge:
+        case PdfTool.extract:
+          pdf = await rebuildPdf(selections, inputs);
       }
-      final cover = await pdfPageJpeg(
-        inputs.first.pages[selections.first.first],
-        maxSide: 420,
-      );
+      if (pdf.isEmpty || pdf.length > _fileLimit) {
+        throw const FormatException(
+          'PDF kết quả không hợp lệ hoặc vượt 40 MiB.',
+        );
+      }
+      final output = await openPdf(pdf);
+      inputs.add(output);
+      if (output.pages.length != pageCount) {
+        throw const FormatException('PDF kết quả thiếu trang.');
+      }
+      final cover = await pdfPageJpeg(output.pages.first, maxSide: 420);
       final doc = await widget.store.save(
         widget.owner,
         filename,
@@ -431,8 +505,17 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
         paper: PdfPaper.original,
         imported: true,
         pageCount: pageCount,
+        searchable: sources.any((source) => source.saved?.searchable == true),
       );
-      if (mounted) Navigator.pop(context, doc);
+      if (mounted) {
+        if (widget.tool == PdfTool.compress) {
+          notice(
+            context,
+            'Đã nén từ ${fileSize(bytesTotal)} xuống ${fileSize(pdf.length)}.',
+          );
+        }
+        Navigator.pop(context, doc);
+      }
     } on FormatException catch (failure) {
       if (mounted) setState(() => error = failure.message);
     } catch (_) {
@@ -457,18 +540,11 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
   Widget build(BuildContext context) => PopScope(
     canPop: !busy,
     child: Scaffold(
-      appBar: AppBar(title: Text(widget.tool?.title ?? 'Công cụ PDF')),
+      appBar: AppBar(title: Text(widget.tool.title)),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          if (widget.tool case final tool?)
-            Text(tool.detail, style: const TextStyle(color: muted))
-          else
-            const WorkspaceBanner(
-              title: 'Nhập, ghép và tách PDF',
-              detail: 'Chọn một tệp để trích trang. Thêm nhiều tệp để ghép.',
-              icon: Icons.layers_outlined,
-            ),
+          Text(widget.tool.detail, style: const TextStyle(color: muted)),
           const SizedBox(height: 16),
           Wrap(
             spacing: 8,
@@ -477,18 +553,13 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
               OutlinedButton.icon(
                 onPressed: canChoose ? () => pick() : null,
                 icon: const Icon(Icons.upload_file_outlined),
-                label: Text(
-                  singleFile && sources.isNotEmpty ? 'Đổi tệp' : 'Chọn tệp',
-                ),
+                label: const Text('Tệp trên máy'),
               ),
               if (widget.tool != PdfTool.importFile)
                 OutlinedButton.icon(
-                  onPressed:
-                      canChoose && widget.store.list(widget.owner).isNotEmpty
-                      ? () => pick(fromLibrary: true)
-                      : null,
+                  onPressed: canChoose ? () => pick(fromLibrary: true) : null,
                   icon: const Icon(Icons.folder_outlined),
-                  label: const Text('Từ thư viện'),
+                  label: const Text('Thư viện ScanPDF'),
                 ),
             ],
           ),
@@ -511,12 +582,14 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                     if (sources.length > 1) ...[
                       IconButton(
                         tooltip: 'Chuyển lên',
-                        onPressed: !busy && i > 0 ? () => move(i, i - 1) : null,
+                        onPressed: !busy && !choosing && i > 0
+                            ? () => move(i, i - 1)
+                            : null,
                         icon: const Icon(Icons.arrow_upward),
                       ),
                       IconButton(
                         tooltip: 'Chuyển xuống',
-                        onPressed: !busy && i < sources.length - 1
+                        onPressed: !busy && !choosing && i < sources.length - 1
                             ? () => move(i, i + 1)
                             : null,
                         icon: const Icon(Icons.arrow_downward),
@@ -524,7 +597,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                     ],
                     IconButton(
                       tooltip: 'Bỏ tệp',
-                      onPressed: busy
+                      onPressed: busy || choosing
                           ? null
                           : () => setState(() => sources.removeAt(i)),
                       icon: const Icon(Icons.close),
@@ -533,18 +606,15 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
                 ),
               ),
             ),
-          if (sources.length == 1 &&
-              (widget.tool == null || widget.tool == PdfTool.extract))
+          if (sources.length == 1 && widget.tool == PdfTool.extract)
             TextField(
               controller: range,
               maxLength: 500,
               enabled: !busy,
-              decoration: InputDecoration(
+              decoration: const InputDecoration(
                 labelText: 'Trang cần lấy',
                 hintText: '1-3, 5',
-                helperText: widget.tool == PdfTool.extract
-                    ? 'Ví dụ 1-3, 5 để lấy trang 1 đến 3 và trang 5.'
-                    : 'Để trống để nhập toàn bộ tệp.',
+                helperText: 'Ví dụ 1-3, 5 để lấy trang 1 đến 3 và trang 5.',
                 helperMaxLines: 2,
                 counterText: '',
               ),
@@ -580,7 +650,9 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
           label: Text(switch (widget.tool) {
             PdfTool.merge => 'Ghép và lưu PDF',
             PdfTool.extract => 'Trích và lưu PDF',
-            _ => sources.length > 1 ? 'Ghép và lưu PDF' : 'Lưu PDF',
+            PdfTool.mark => 'Mở bản xem trước',
+            PdfTool.compress => 'Nén và lưu bản sao',
+            PdfTool.importFile => 'Lưu vào thư viện',
           }),
         ),
       ),

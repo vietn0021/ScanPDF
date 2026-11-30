@@ -422,6 +422,9 @@ void main() {
       for (final name in ['Tài liệu A', 'Tài liệu B']) {
         await data.save(demoOwner, name, [paper(255, 255, 255)], Uint8List(5));
       }
+      await data.save('other-account', 'Tệp riêng', [
+        paper(255, 255, 255),
+      ], Uint8List(5));
       await tester.pumpWidget(ScanPdfApp(store: data));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Công cụ').last);
@@ -434,12 +437,17 @@ void main() {
       expect(find.text('Ghép PDF'), findsOneWidget);
       expect(find.text('Trích trang PDF'), findsOneWidget);
 
-      final extract = find.byTooltip('Trích trang PDF từ thư viện ScanPDF');
+      final extract = find.text('Trích trang PDF');
       await tester.ensureVisible(extract);
       await tester.pumpAndSettle();
       await tester.tap(extract);
       await tester.pumpAndSettle();
+      expect(find.text('Tệp trên máy'), findsOneWidget);
+      expect(find.text('Chọn PDF từ thư viện'), findsNothing);
+      await tester.tap(find.text('Thư viện ScanPDF'));
+      await tester.pumpAndSettle();
       expect(find.text('Chọn PDF từ thư viện'), findsOneWidget);
+      expect(find.text('Tệp riêng.pdf'), findsNothing);
       await tester.tap(find.text('Tài liệu A.pdf'));
       await tester.pumpAndSettle();
       expect(find.text('Trang cần lấy'), findsOneWidget);
@@ -449,10 +457,12 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
 
-      final merge = find.byTooltip('Ghép PDF từ thư viện ScanPDF');
+      final merge = find.text('Ghép PDF');
       await tester.ensureVisible(merge);
       await tester.pumpAndSettle();
       await tester.tap(merge);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Thư viện ScanPDF'));
       await tester.pumpAndSettle();
       expect(find.byType(CheckboxListTile), findsNWidgets(2));
       await tester.tap(find.text('Tài liệu A.pdf'));

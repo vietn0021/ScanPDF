@@ -22,13 +22,11 @@ class MainActivity : FlutterActivity() {
         val storedPdf = Regex("scanpdf-[A-Za-z0-9_=-]+-[a-fA-F0-9-]+-document\\.pdf")
     }
     private var pendingSave: Pair<File, MethodChannel.Result>? = null
-    private var ocr: ScanOcr? = null
     private var inbox: ShareInbox? = null
     private val renderer = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        ocr = ScanOcr(flutterEngine.dartExecutor.binaryMessenger)
         inbox = ShareInbox(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.scanpdf/storage")
             .setMethodCallHandler { call, result ->
@@ -130,7 +128,6 @@ class MainActivity : FlutterActivity() {
         pendingSave?.second?.success(false)
         pendingSave = null
         inbox?.close()
-        ocr?.close()
         renderer.shutdown()
         super.onDestroy()
     }

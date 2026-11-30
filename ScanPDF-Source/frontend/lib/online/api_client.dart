@@ -17,6 +17,7 @@ class ScanApi {
   final Uri base;
   final http.Client client;
   static const maxPdf = 20 * 1024 * 1024;
+  static const maxOcrImage = 6 * 1024 * 1024;
 
   static ScanApi? configured() {
     const value = String.fromEnvironment('SCANPDF_API_BASE_URL');
@@ -55,6 +56,7 @@ class ScanApi {
   Future<http.Response> _send(
     http.BaseRequest request, {
     int limit = 128 * 1024,
+    Duration timeout = const Duration(seconds: 45),
   }) async {
     try {
       return await (() async {
@@ -71,7 +73,7 @@ class ScanApi {
           response.statusCode,
           headers: response.headers,
         );
-      })().timeout(const Duration(seconds: 45));
+      })().timeout(timeout);
     } on TimeoutException {
       throw const ApiFailure(0, 'Kết nối quá lâu. Vui lòng thử lại.');
     } on http.ClientException {
@@ -135,6 +137,23 @@ class ScanApi {
         ),
       );
     return _json(await _send(request));
+  }
+
+  Future<Map<String, dynamic>> recognize(String token, Uint8List bytes) async {
+    if (bytes.length > maxOcrImage) {
+      throw const ApiFailure(413, 'Ảnh OCR tối đa 6 MiB.');
+    }
+    final request = http.Request('POST', uri('ocr'))
+      ..headers['Authorization'] = 'Bearer $token'
+      ..headers['Content-Type'] = 'image/jpeg'
+      ..bodyBytes = bytes;
+    return _json(
+      await _send(
+        request,
+        limit: 512 * 1024,
+        timeout: const Duration(seconds: 115),
+      ),
+    );
   }
 
   Future<Uint8List> download(String token, String id) async {

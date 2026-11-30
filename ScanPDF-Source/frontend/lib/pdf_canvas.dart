@@ -142,49 +142,15 @@ class PdfPagePainter extends CustomPainter {
           ? bounds
           : scanImageRect(size, image.width / image.height, paper),
     );
-    if (watermark case final mark?) {
-      final text = TextPainter(
-        text: TextSpan(
-          text: mark.text,
-          style: TextStyle(
-            fontFamily: 'Roboto',
-            fontWeight: FontWeight.w900,
-            fontSize: size.shortestSide * .14,
-            color: const Color(0xff364152).withValues(alpha: mark.opacity),
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-      )..layout();
-      final scale = math.min(
-        1.0,
-        size.shortestSide * .82 / math.max(1, text.width),
+    drawPageMarks(canvas, size, watermark, signature);
+    if (selected && signature != null) {
+      canvas.drawRect(
+        signature!.rect(size),
+        Paint()
+          ..color = accent
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
       );
-      canvas.save();
-      canvas.translate(size.width / 2, size.height / 2);
-      canvas.rotate(-math.pi / 6);
-      canvas.scale(scale);
-      text.paint(canvas, Offset(-text.width / 2, -text.height / 2));
-      text.dispose();
-      canvas.restore();
-    }
-    if (signature case final mark?) {
-      final area = mark.rect(size);
-      drawSignature(
-        canvas,
-        mark.strokes,
-        area.deflate(area.width * .025),
-        area.width * .014,
-      );
-      if (selected) {
-        canvas.drawRect(
-          area,
-          Paint()
-            ..color = accent
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.5,
-        );
-      }
     }
     canvas.restore();
   }
@@ -197,6 +163,49 @@ class PdfPagePainter extends CustomPainter {
       signature != old.signature ||
       selected != old.selected ||
       fullBleed != old.fullBleed;
+}
+
+void drawPageMarks(
+  Canvas canvas,
+  Size size,
+  Watermark? watermark,
+  HandSignature? signature,
+) {
+  if (watermark case final mark?) {
+    final text = TextPainter(
+      text: TextSpan(
+        text: mark.text,
+        style: TextStyle(
+          fontFamily: 'Roboto',
+          fontWeight: FontWeight.w900,
+          fontSize: size.shortestSide * .14,
+          color: const Color(0xff364152).withValues(alpha: mark.opacity),
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+    final scale = math.min(
+      1.0,
+      size.shortestSide * .82 / math.max(1, text.width),
+    );
+    canvas.save();
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.rotate(-math.pi / 6);
+    canvas.scale(scale);
+    text.paint(canvas, Offset(-text.width / 2, -text.height / 2));
+    text.dispose();
+    canvas.restore();
+  }
+  if (signature case final mark?) {
+    final area = mark.rect(size);
+    drawSignature(
+      canvas,
+      mark.strokes,
+      area.deflate(area.width * .025),
+      area.width * .014,
+    );
+  }
 }
 
 Future<ui.Image> decodePageImage(Uint8List bytes) async {

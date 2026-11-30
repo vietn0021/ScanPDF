@@ -27,6 +27,7 @@ Future<({List<Uint8List> images, Uint8List pdf, bool searchable})?> preparePdf({
   required bool compress,
   required bool fullBleed,
   required bool runOcr,
+  Future<List<OcrLine>> Function(Uint8List)? recognize,
   required int start,
   required int end,
   required int? limitMiB,
@@ -80,8 +81,14 @@ Future<({List<Uint8List> images, Uint8List pdf, bool searchable})?> preparePdf({
       if (runOcr) {
         lines = recognized[index];
         if (lines == null) {
-          // Every page is recognized at the original export quality once, even if PDF size is retried.
-          lines = await recognizeScan(jpeg);
+          final ocrImage = side >= ocrImageMaxSide && quality >= ocrJpegQuality
+              ? jpeg
+              : await renderOcrScan(pages[index]);
+          if (cancelled(i)) return null;
+          if (recognize == null) {
+            throw StateError('OCR requires an online session');
+          }
+          lines = await recognize(ocrImage);
           recognized[index] = lines;
         }
       }

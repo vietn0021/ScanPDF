@@ -4,6 +4,7 @@ import express from 'express';
 import {rateLimit} from 'express-rate-limit';
 import multer from 'multer';
 import {ApiError, invalid, missing, unauthorized, unavailable, uuid} from './errors.js';
+import {MAX_OCR_IMAGE, ocrUnavailable} from './ocr.js';
 
 export const MAX_PDF = 20 * 1024 * 1024;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -63,7 +64,7 @@ function parseCursor(value) {
   return {time, id};
 }
 
-export function createApp({auth, documents}, {maxHeavy = Number(process.env.MAX_HEAVY ?? 2)} = {}) {
+export function createApp({auth, documents, ocr}, {maxHeavy = Number(process.env.MAX_HEAVY ?? 2)} = {}) {
   if (!Number.isSafeInteger(maxHeavy) || maxHeavy < 1) throw new Error('MAX_HEAVY phải là số nguyên dương.');
   const app = express();
   if (process.env.TRUST_PROXY) {
@@ -86,6 +87,8 @@ export function createApp({auth, documents}, {maxHeavy = Number(process.env.MAX_
   const authLimit = limiter(20);
   const uploadLimit = limiter(8, req => req.user.id);
   const apiLimit = limiter(120, req => req.user.id);
+  const ocrLimit = limiter(12, req => req.user.id);
+  let readingOcr = false;
   let heavy = 0;
   function gate(_req, res, next) {
     if (heavy >= maxHeavy) return next(new ApiError(503, 'BUSY', 'Máy chủ đang bận. Vui lòng thử lại.'));
@@ -108,6 +111,10 @@ export function createApp({auth, documents}, {maxHeavy = Number(process.env.MAX_
     next();
   }
   app.get('/health', (_req, res) => res.json({status: 'ok'}));
+  app.get('/health/ocr', async (_req, res) => {
+    if (!await ocr?.ready()) throw ocrUnavailable();
+    res.json({status: 'ok', model: 'pp-ocrv6-medium-rec-vietnamese'});
+  });
   app.get('/auth/confirmed', (_req, res) => res.type('text/plain').send(
     'Quay lại ScanPDF và đăng nhập. Nếu email chưa được xác nhận, hãy dùng liên kết mới nhất trong hộp thư.',
   ));
@@ -138,6 +145,23 @@ export function createApp({auth, documents}, {maxHeavy = Number(process.env.MAX_
   app.post('/v1/auth/logout', session, async (req, res) => {
     await auth.logout(req.token);
     res.status(204).end();
+  });
+  app.post('/v1/ocr', session, ocrLimit, (req, res, next) => {
+    if (!ocr || readingOcr) throw ocrUnavailable();
+    if (!req.is('image/jpeg')) throw new ApiError(415, 'OCR_UNSUPPORTED_IMAGE', 'OCR chỉ nhận ảnh JPEG.');
+    const length = Number(req.get('Content-Length'));
+    if (!Number.isSafeInteger(length) || length < 3 || length > MAX_OCR_IMAGE) {
+      throw new ApiError(413, 'OCR_IMAGE_TOO_LARGE', 'Ảnh OCR tối đa 6 MiB.');
+    }
+    readingOcr = true;
+    res.once('close', () => { readingOcr = false; });
+    next();
+  }, express.raw({type: 'image/jpeg', limit: MAX_OCR_IMAGE, inflate: false}), async (req, res) => {
+    const bytes = req.body;
+    if (!Buffer.isBuffer(bytes) || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+      throw new ApiError(422, 'OCR_INVALID_IMAGE', 'Ảnh JPEG không hợp lệ.');
+    }
+    res.json({lines: await ocr.recognize(bytes)});
   });
   app.get('/v1/documents', session, apiLimit, async (req, res) => {
     const docs = await documents.list(req.user.id, parseCursor(req.query.cursor));
