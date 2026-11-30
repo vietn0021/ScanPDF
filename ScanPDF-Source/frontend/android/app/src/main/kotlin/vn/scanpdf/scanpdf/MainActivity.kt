@@ -25,9 +25,18 @@ class MainActivity : FlutterActivity() {
     private var inbox: ShareInbox? = null
     private val renderer = Executors.newSingleThreadExecutor()
 
+    @Suppress("DEPRECATION") // The integer-flags overload also works before Android 13.
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         inbox = ShareInbox(this, flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.scanpdf/app")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "version") {
+                    result.success(packageManager.getPackageInfo(packageName, 0).versionName)
+                } else {
+                    result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.scanpdf/storage")
             .setMethodCallHandler { call, result ->
                 when (call.method) {

@@ -23,6 +23,7 @@
 **/.dart_tool/
 **/build/
 **/.gradle/
+**/.kotlin/
 **/.temp/
 **/coverage/
 *.log

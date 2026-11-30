@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show MethodChannel, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:scanpdf/common.dart';
@@ -151,6 +151,14 @@ void main() {
   testWidgets('profile and scan defaults are stored for the current account', (
     tester,
   ) async {
+    const appChannel = MethodChannel('vn.scanpdf/app');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(appChannel, (call) async {
+      expect(call.method, 'version');
+      return '9.8.7';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(appChannel, null));
+
     await tester.view.resetForPhone();
     final data = await store();
     await data.signIn(demoOwner);
@@ -192,6 +200,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(data.highQuality(demoOwner), isTrue);
     expect(data.highQuality('other@example.com'), isFalse);
+    final version = find.text('ScanPDF 9.8.7');
+    await tester.scrollUntilVisible(version, 160);
+    expect(version, findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

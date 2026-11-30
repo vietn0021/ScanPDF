@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:image_picker/image_picker.dart';
 
 import 'common.dart';
@@ -376,6 +377,11 @@ class AccountView extends StatelessWidget {
   final String owner;
   final VoidCallback onRefresh;
   final Future<void> Function() onSignOut;
+
+  static final _installedVersion = const MethodChannel(
+    'vn.scanpdf/app',
+  ).invokeMethod<String>('version');
+
   @override
   Widget build(BuildContext context) {
     final avatar = store.avatar(owner);
@@ -604,11 +610,18 @@ class AccountView extends StatelessWidget {
           },
         ),
         const SizedBox(height: 8),
-        const Center(
-          child: Text(
-            'ScanPDF 1.0.1 • Bản dùng thử',
-            style: TextStyle(color: muted, fontSize: 12),
-          ),
+        FutureBuilder<String?>(
+          future: _installedVersion,
+          builder: (context, snapshot) {
+            final version = snapshot.data;
+            if (version == null) return const SizedBox.shrink();
+            return Center(
+              child: Text(
+                'ScanPDF $version',
+                style: const TextStyle(color: muted, fontSize: 12),
+              ),
+            );
+          },
         ),
       ],
     );
