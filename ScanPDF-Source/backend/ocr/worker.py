@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
@@ -137,7 +138,8 @@ class OcrHandler(BaseHTTPRequestHandler):
                 self.respond(422, {})
                 return
             try:
-                self.respond(200, {"lines": recognize(self.server.pipeline, image)})
+                pending = self.server.inference.submit(recognize, self.server.pipeline, image)
+                self.respond(200, {"lines": pending.result()})
             except Exception as error:
                 print(f"ScanPDF OCR inference: {type(error).__name__}", file=sys.stderr)
                 self.respond(500, {})
@@ -156,10 +158,13 @@ if __name__ == "__main__":
         token = os.environ.get("OCR_WORKER_TOKEN", "")
         if (token or host != "127.0.0.1") and not re.fullmatch(r"[a-f0-9]{64}", token):
             raise ValueError("OCR_WORKER_TOKEN must contain 64 hex characters")
-        pipeline = create_pipeline()
-        with ThreadingHTTPServer((host, 18081), OcrHandler) as server:
-            server.token = token
-            server.pipeline = pipeline
-            server.inference_lock = Lock()
-            print("ScanPDF OCR ready (configuration D)", file=sys.stderr)
-            server.serve_forever()
+        # Paddle predictors and oneDNN caches must stay on the same inference thread.
+        with ThreadPoolExecutor(max_workers=1) as inference:
+            pipeline = inference.submit(create_pipeline).result()
+            with ThreadingHTTPServer((host, 18081), OcrHandler) as server:
+                server.token = token
+                server.pipeline = pipeline
+                server.inference = inference
+                server.inference_lock = Lock()
+                print("ScanPDF OCR ready (configuration D)", file=sys.stderr)
+                server.serve_forever()
