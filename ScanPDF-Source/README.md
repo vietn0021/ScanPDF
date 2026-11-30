@@ -42,6 +42,8 @@ Các lần sau chạy `npm.cmd start`. Kiểm tra API tại `http://127.0.0.1:30
 
 Mốc cấu hình ban đầu cho host 512 MB là `MAX_HEAVY=2` cùng `NODE_OPTIONS=--max-old-space-size=256`. Với host 1 GB, bắt đầu từ `MAX_HEAVY=4`. Giới hạn V8 heap và RSS của tiến trình là hai số khác nhau. Đo lại với tải và tài liệu thực tế trên host trước khi chốt cấu hình.
 
+API dọn các lượt tải dang dở sau 24 giờ kể từ lần thử hợp lệ cuối cùng. Tiến trình thu hồi đánh dấu các bản ghi trước, xóa object khỏi Storage rồi xóa bản ghi để trả lại hạn mức. Áp dụng migration mới trước khi triển khai backend.
+
 Thư viện trực tuyến hỗ trợ xóa từng tài liệu. API xóa object trước rồi xóa dòng PostgreSQL. Khi xóa tài khoản, `ON DELETE CASCADE` chỉ xóa các dòng PostgreSQL. Các object dưới `<owner_id>/` trong Storage cần được dọn riêng.
 
 ### 2. Chạy frontend
@@ -98,6 +100,6 @@ flutter analyze
 flutter test
 ```
 
-Để kiểm thử với Supabase, dùng dự án phát triển đã chạy migration và hai tài khoản thử đã xác nhận email. Bỏ dấu `#` và điền nhóm biến `SCANPDF_TEST_*` trong `backend/.env`, sau đó chạy `npm.cmd run test:integration`. Bài kiểm thử tạo một PDF mẫu trong thư viện tài khoản A. [Kịch bản nghiệm thu](../specs/001-account-document-sync/quickstart.md)
+Để kiểm thử với Supabase, dùng dự án phát triển đã chạy migration và hai tài khoản thử đã xác nhận email. Bỏ dấu `#` và điền nhóm biến `SCANPDF_TEST_*` trong `backend/.env`, sau đó chạy `npm.cmd run test:integration`. Bài kiểm thử tạo một PDF mẫu trong thư viện tài khoản A. [Kịch bản kiểm thử tích hợp](backend/test/supabase.test.js)
 
 Test quota tích hợp tạo tài khoản thử riêng qua Auth Admin, chạy ba lượt tranh chỗ cuối và dọn Storage trước khi xóa tài khoản thử. Chạy bộ test này trên dự án phát triển.

@@ -96,6 +96,7 @@ class _ScanPdfAppState extends State<ScanPdfApp> {
           key: ValueKey(account),
           store: store,
           owner: account,
+          listenForShares: widget.store == null,
           onSignOut: () async {
             if (online?.owner == account) {
               final pending = online!.logout();
@@ -154,7 +155,7 @@ class StartupScreen extends StatelessWidget {
                 child: Column(
                   children: [
                     if (preview)
-                      const Icon(Icons.sync, color: red, size: 32)
+                      const Icon(Icons.sync, color: accent, size: 32)
                     else
                       const CircularProgressIndicator(
                         semanticsLabel: 'Đang mở ScanPDF',
@@ -184,7 +185,7 @@ class StartupScreen extends StatelessWidget {
                       ),
                       Divider(height: 1),
                       ListTile(
-                        leading: Icon(Icons.login, color: red),
+                        leading: Icon(Icons.login, color: accent),
                         title: Text('Chưa có phiên'),
                         subtitle: Text('Mở màn hình đăng nhập'),
                       ),

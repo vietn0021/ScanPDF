@@ -41,6 +41,14 @@ class _ThumbnailStore extends ScanStore {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('shared filenames keep the title and fit Android filesystem limits', () {
+    expect(sharedPdfFilename('Biên bản lớp'), 'Biên bản lớp.pdf');
+    expect(sharedPdfFilename('../Tài liệu'), 'Tài liệu.pdf');
+    final longFilename = sharedPdfFilename('ệ' * 100);
+    expect(longFilename, "${'ệ' * 83}.pdf");
+    expect(utf8.encode(longFilename).length, lessThanOrEqualTo(255));
+  });
+
   for (final grid in [false, true]) {
     testWidgets('${grid ? 'grid' : 'list'} reuses its thumbnail on rebuild', (
       tester,
@@ -148,7 +156,7 @@ void main() {
     await data.signIn(demoOwner);
     await tester.pumpWidget(ScanPdfApp(store: data));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(NavigationDestination).last);
+    await tester.tap(find.text('Tài khoản'));
     await tester.pumpAndSettle();
     final edit = find.text('Chỉnh sửa hồ sơ');
     await tester.scrollUntilVisible(edit, 160);
@@ -238,7 +246,125 @@ void main() {
     },
   );
 
-  testWidgets('demo sign-in opens the library and offers photo sources', (
+  test('scan theme keeps readable text and control outlines in both modes', () {
+    double ratio(Color a, Color b) {
+      final l1 = a.computeLuminance();
+      final l2 = b.computeLuminance();
+      return l1 > l2 ? (l1 + .05) / (l2 + .05) : (l2 + .05) / (l1 + .05);
+    }
+
+    for (final dark in [false, true]) {
+      final theme = scanTheme(dark: dark);
+      final colors = theme.colorScheme;
+      expect(
+        ratio(colors.onSurface, colors.surface),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        ratio(colors.onSurfaceVariant, colors.surface),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        ratio(colors.onPrimary, colors.primary),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(ratio(colors.outline, colors.surface), greaterThanOrEqualTo(3));
+      final button = theme.filledButtonTheme.style!;
+      final fill = button.backgroundColor!.resolve({})!;
+      final label = button.foregroundColor!.resolve({})!;
+      final outline = button.side!.resolve({})!.color;
+      expect(ratio(label, fill), greaterThanOrEqualTo(4.5));
+      expect(ratio(outline, fill), greaterThanOrEqualTo(3));
+    }
+  });
+
+  testWidgets(
+    'dashboard navigation and storage sheet fit large text in both orientations',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(375, 720);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      tester.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      addTearDown(
+        tester.platformDispatcher.clearAccessibilityFeaturesTestValue,
+      );
+      final data = await store();
+      await data.signIn(demoOwner);
+      await tester.pumpWidget(ScanPdfApp(store: data));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Mở máy quét'), findsOneWidget);
+      expect(tester.getCenter(find.byTooltip('Mở máy quét')).dx, 187.5);
+      expect(tester.getSize(find.byTooltip('Mở máy quét')).width, 64);
+      expect(tester.takeException(), isNull);
+
+      tester.view.physicalSize = const Size(720, 375);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tệp'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Vị trí lưu PDF'));
+      await tester.tap(find.text('Vị trí lưu PDF'));
+      await tester.pumpAndSettle();
+      expect(find.text('Vị trí lưu PDF'), findsWidgets);
+      expect(tester.takeException(), isNull);
+
+      for (final size in [const Size(800, 1050), const Size(1050, 800)]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(find.text('Vị trí lưu PDF'), findsWidgets);
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets('scan button scales on press and respects reduced motion', (
+    tester,
+  ) async {
+    await tester.view.resetForPhone();
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final data = await store();
+    await data.signIn(demoOwner);
+    await tester.pumpWidget(ScanPdfApp(store: data));
+    await tester.pumpAndSettle();
+
+    final button = find.byTooltip('Mở máy quét');
+    final animation = find.descendant(
+      of: button,
+      matching: find.byType(TweenAnimationBuilder<double>),
+    );
+    final transform = find
+        .descendant(of: animation, matching: find.byType(Transform))
+        .first;
+    double scale() => tester.widget<Transform>(transform).transform.entry(0, 0);
+    expect(scale(), 1);
+
+    final press = await tester.startGesture(tester.getCenter(button));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(scale(), lessThan(1));
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(scale(), closeTo(.95, .001));
+    expect(tester.getSize(button), const Size.square(64));
+    await press.cancel();
+    await tester.pumpAndSettle();
+    expect(scale(), 1);
+    expect(tester.binding.transientCallbackCount, 0);
+
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    await tester.pumpAndSettle();
+    final reducedPress = await tester.startGesture(tester.getCenter(button));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(scale(), 1);
+    await reducedPress.cancel();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('dashboard navigates to exported files and the scanner', (
     tester,
   ) async {
     await tester.view.resetForPhone();
@@ -248,14 +374,104 @@ void main() {
     await tester.ensureVisible(find.text('Dùng tài khoản mẫu'));
     await tester.tap(find.text('Dùng tài khoản mẫu'));
     await tester.pumpAndSettle();
-    expect(find.text('Chưa có tài liệu'), findsOneWidget);
-    await tester.tap(find.text('Quét mới'));
+    expect(find.text('Tệp gần đây'), findsOneWidget);
+    expect(find.text('Ảnh sang PDF'), findsOneWidget);
+    expect(find.text('Tài liệu mẫu'), findsOneWidget);
+    expect(find.text('Quét CCCD'), findsOneWidget);
+    final toolsTitle = find.text('Công cụ').first;
+    final recentTitle = find.text('Tệp gần đây');
+    expect(
+      tester.getTopLeft(recentTitle).dy,
+      greaterThan(tester.getTopLeft(toolsTitle).dy),
+    );
+    tester.view.physicalSize = const Size(1050, 800);
     await tester.pumpAndSettle();
-    expect(find.text('Chụp bằng camera'), findsOneWidget);
-    expect(find.text('Chọn từ thư viện'), findsOneWidget);
-    expect(find.text('Dùng tài liệu mẫu'), findsOneWidget);
+    expect(
+      tester.getTopLeft(recentTitle).dx,
+      greaterThan(tester.getTopLeft(toolsTitle).dx),
+    );
+    expect(tester.getTopLeft(recentTitle).dy, tester.getTopLeft(toolsTitle).dy);
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Tệp'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tệp đã xuất'), findsOneWidget);
+    expect(find.text('Vị trí lưu PDF'), findsOneWidget);
+    await tester.tap(find.text('Vị trí lưu PDF'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Tài liệu của màn hình xem thử được lưu tạm trong RAM.'),
+      findsOneWidget,
+    );
+    await tester.tapAt(const Offset(20, 100));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Mở máy quét'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Máy quét'), findsOneWidget);
+    expect(find.byTooltip('Chọn từ thư viện'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'tools lists direct actions and selects several saved PDFs at once',
+    (tester) async {
+      await tester.view.resetForPhone();
+      final data = await store();
+      await data.signIn(demoOwner);
+      for (final name in ['Tài liệu A', 'Tài liệu B']) {
+        await data.save(demoOwner, name, [paper(255, 255, 255)], Uint8List(5));
+      }
+      await tester.pumpWidget(ScanPdfApp(store: data));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Công cụ').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Ảnh sang PDF'), findsOneWidget);
+      expect(find.text('Quét CCCD'), findsOneWidget);
+      expect(find.text('CCCD từ ảnh'), findsOneWidget);
+      expect(find.text('Nhập PDF'), findsOneWidget);
+      expect(find.text('Ghép PDF'), findsOneWidget);
+      expect(find.text('Trích trang PDF'), findsOneWidget);
+
+      final extract = find.byTooltip('Trích trang PDF từ thư viện ScanPDF');
+      await tester.ensureVisible(extract);
+      await tester.pumpAndSettle();
+      await tester.tap(extract);
+      await tester.pumpAndSettle();
+      expect(find.text('Chọn PDF từ thư viện'), findsOneWidget);
+      await tester.tap(find.text('Tài liệu A.pdf'));
+      await tester.pumpAndSettle();
+      expect(find.text('Trang cần lấy'), findsOneWidget);
+      await tester.tap(find.text('Trích và lưu PDF'));
+      await tester.pumpAndSettle();
+      expect(find.text('Nhập các trang bạn muốn trích.'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      final merge = find.byTooltip('Ghép PDF từ thư viện ScanPDF');
+      await tester.ensureVisible(merge);
+      await tester.pumpAndSettle();
+      await tester.tap(merge);
+      await tester.pumpAndSettle();
+      expect(find.byType(CheckboxListTile), findsNWidgets(2));
+      await tester.tap(find.text('Tài liệu A.pdf'));
+      await tester.tap(find.text('Tài liệu B.pdf'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Thêm 2 tệp'));
+      await tester.pumpAndSettle();
+      expect(find.text('Trang cần lấy'), findsNothing);
+      final a = find.text('Tài liệu A.pdf');
+      final b = find.text('Tài liệu B.pdf');
+      expect(tester.getTopLeft(a).dy, lessThan(tester.getTopLeft(b).dy));
+      final save = find.ancestor(
+        of: find.text('Ghép và lưu PDF'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton),
+      );
+      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'page order is preserved through PDF export and return to library',

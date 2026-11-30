@@ -60,8 +60,8 @@ class StitchGallery extends StatelessWidget {
           padding: EdgeInsets.zero,
           child: ListTile(
             leading: CircleAvatar(
-              backgroundColor: blush,
-              foregroundColor: red,
+              backgroundColor: accentWash,
+              foregroundColor: accent,
               child: Icon(frame.icon),
             ),
             title: Text(frame.title),
@@ -169,7 +169,9 @@ class _FrameDetailsState extends State<_FrameDetails> {
         StitchFrame.account || StitchFrame.library => HomeScreen(
           store: store,
           owner: demoOwner,
-          initialTab: frame == StitchFrame.account ? 1 : 0,
+          initialTab: frame == StitchFrame.account
+              ? HomeTab.account
+              : HomeTab.files,
           onSignOut: () async {
             if (mounted) Navigator.pop(context);
           },
@@ -270,14 +272,17 @@ class _SourcePreview extends StatelessWidget {
           child: Column(
             children: [
               ListTile(
-                leading: const Icon(Icons.camera_alt_outlined, color: red),
+                leading: const Icon(Icons.camera_alt_outlined, color: accent),
                 title: const Text('Chụp bằng camera'),
                 subtitle: const Text('Tự phát hiện mép giấy và nắn góc'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => showDialog<void>(
                   context: context,
                   builder: (dialog) => AlertDialog(
-                    icon: const Icon(Icons.photo_camera_outlined, color: red),
+                    icon: const Icon(
+                      Icons.photo_camera_outlined,
+                      color: accent,
+                    ),
                     title: const Text('Cho phép ScanPDF sử dụng camera?'),
                     content: const Text(
                       'Giao diện minh họa để xem cách cấp quyền quét tài liệu.',
@@ -298,7 +303,10 @@ class _SourcePreview extends StatelessWidget {
               ),
               const Divider(height: 1),
               ListTile(
-                leading: const Icon(Icons.photo_library_outlined, color: red),
+                leading: const Icon(
+                  Icons.photo_library_outlined,
+                  color: accent,
+                ),
                 title: const Text('Chọn từ thư viện ảnh'),
                 subtitle: const Text('Hỗ trợ nhiều ảnh'),
                 trailing: const Icon(Icons.chevron_right),

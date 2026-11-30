@@ -1,15 +1,23 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:pdfrx_engine/pdfrx_engine.dart' as engine;
 import 'package:share_plus/share_plus.dart';
 
 import 'account.dart';
 import 'common.dart';
-import 'design_preview.dart';
 import 'editor.dart';
+import 'export_storage.dart';
+import 'incoming_share.dart';
 import 'online/documents.dart';
 import 'scan_data.dart';
+import 'pdf_tools.dart';
+import 'ocr.dart';
 
 enum SortScans {
   newest('Mới nhất'),
@@ -20,48 +28,48 @@ enum SortScans {
   final String label;
 }
 
-enum DocAction { open, rename, share, delete }
+enum DocAction { open, rename, share, saveCopy, delete }
 
-List<PopupMenuEntry<DocAction>> documentMenu({bool includeOpen = true}) => [
+List<PopupMenuEntry<DocAction>> documentMenu({
+  bool includeOpen = true,
+  bool includeSave = false,
+}) => [
   if (includeOpen)
-    const PopupMenuItem(
-      value: DocAction.open,
-      child: ListTile(
-        dense: true,
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(Icons.picture_as_pdf_outlined),
-        title: Text('Mở PDF'),
-      ),
-    ),
-  const PopupMenuItem(
-    value: DocAction.rename,
-    child: ListTile(
-      dense: true,
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(Icons.edit_outlined),
-      title: Text('Đổi tên'),
-    ),
-  ),
-  const PopupMenuItem(
-    value: DocAction.share,
-    child: ListTile(
-      dense: true,
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(Icons.share_outlined),
-      title: Text('Chia sẻ'),
-    ),
-  ),
-  const PopupMenuDivider(),
-  const PopupMenuItem(
-    value: DocAction.delete,
-    child: ListTile(
-      dense: true,
-      contentPadding: EdgeInsets.zero,
-      leading: Icon(Icons.delete_outline, color: red),
-      title: Text('Xóa tài liệu', style: TextStyle(color: red)),
-    ),
+    _fileMenuItem(DocAction.open, Icons.picture_as_pdf_outlined, 'Mở PDF'),
+  _fileMenuItem(DocAction.rename, Icons.edit_outlined, 'Đổi tên'),
+  _fileMenuItem(DocAction.share, Icons.share_outlined, 'Chia sẻ'),
+  if (includeSave && canSaveCopy)
+    _fileMenuItem(DocAction.saveCopy, Icons.download_outlined, 'Lưu bản sao'),
+  const PopupMenuDivider(height: 8),
+  _fileMenuItem(
+    DocAction.delete,
+    Icons.delete_outline,
+    'Xóa tài liệu',
+    destructive: true,
   ),
 ];
+
+PopupMenuItem<DocAction> _fileMenuItem(
+  DocAction action,
+  IconData icon,
+  String title, {
+  bool destructive = false,
+}) => PopupMenuItem(
+  value: action,
+  child: Row(
+    children: [
+      ExcludeSemantics(
+        child: Icon(
+          icon,
+          size: actionIconSize,
+          color: destructive ? danger : muted,
+        ),
+      ),
+      const SizedBox(width: 12),
+      Text(title, style: destructive ? const TextStyle(color: danger) : null),
+    ],
+  ),
+);
 
 bool validName(String name) =>
     name.trim().isNotEmpty &&
@@ -101,7 +109,7 @@ class _NameDialogState extends State<_NameDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Đổi tên tài liệu'),
+    title: const DialogHeading('Đổi tên tài liệu', icon: Icons.edit_outlined),
     content: Form(
       key: form,
       child: TextFormField(
@@ -139,13 +147,29 @@ Future<void> shareScan(
   final progress = messenger.showSnackBar(
     const SnackBar(content: Text('Đang chuẩn bị tệp…')),
   );
+  Directory? staging;
   try {
-    final bytes = await store.pdf(owner, doc);
+    final XFile file;
+    if (canSaveCopy && !store.inMemory) {
+      // share_plus uses the actual basename for an Android filesystem path.
+      final root = await getTemporaryDirectory();
+      staging = await root.createTemp('scanpdf-share-');
+      final source = await store.pdfFile(owner, doc);
+      final name = sharedPdfFilename(doc.name);
+      final copy = await source.copy('${staging.path}/$name');
+      file = XFile(copy.path, mimeType: 'application/pdf');
+    } else {
+      file = XFile.fromData(
+        await store.pdf(owner, doc),
+        mimeType: 'application/pdf',
+        name: doc.filename,
+      );
+    }
     progress.close();
     if (!context.mounted) return;
     final box = context.findRenderObject() as RenderBox?;
     await Share.shareXFiles(
-      [XFile.fromData(bytes, mimeType: 'application/pdf', name: doc.filename)],
+      [file],
       fileNameOverrides: [doc.filename],
       subject: doc.name,
       sharePositionOrigin: box == null || !box.hasSize
@@ -166,7 +190,25 @@ Future<void> shareScan(
         ),
       );
     }
+  } finally {
+    try {
+      await staging?.delete(recursive: true);
+    } on FileSystemException {
+      // Android can reclaim the share staging directory from the app cache.
+    }
   }
+}
+
+String sharedPdfFilename(String title) {
+  if (!validName(title)) return 'Tài liệu.pdf';
+  final name = StringBuffer();
+  var length = 0;
+  for (final character in title.characters) {
+    length += utf8.encode(character).length;
+    if (length > 251) break;
+    name.write(character);
+  }
+  return name.isEmpty ? 'Tài liệu.pdf' : '$name.pdf';
 }
 
 Future<bool> showShareSheet(
@@ -189,11 +231,7 @@ Future<bool> showShareSheet(
               Panel(
                 child: ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const CircleAvatar(
-                    backgroundColor: blush,
-                    foregroundColor: red,
-                    child: Icon(Icons.picture_as_pdf),
-                  ),
+                  leading: const IconBadge(Icons.picture_as_pdf_outlined),
                   title: Text(doc.filename),
                   subtitle: Text(
                     'PDF • ${fileSize(doc.size)} • ${doc.count} trang',
@@ -201,48 +239,12 @@ Future<bool> showShareSheet(
                 ),
               ),
               const SizedBox(height: 12),
-              InfoStrip(
-                icon: preview
-                    ? Icons.science_outlined
-                    : Icons.offline_pin_outlined,
-                text: preview
-                    ? 'Mẫu bảng chia sẻ. Không có tệp nào được gửi.'
-                    : 'Tệp đã lưu trên máy và sẵn sàng chia sẻ.',
-              ),
-              const SizedBox(height: 16),
-              const Text(
-                'Chia sẻ qua ứng dụng',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 10),
-              const Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  Chip(
-                    avatar: Icon(Icons.forum_outlined, size: 18),
-                    label: Text('Zalo'),
-                  ),
-                  Chip(
-                    avatar: Icon(Icons.mail_outline, size: 18),
-                    label: Text('Gmail'),
-                  ),
-                  Chip(
-                    avatar: Icon(Icons.chat_bubble_outline, size: 18),
-                    label: Text('Messenger'),
-                  ),
-                  Chip(
-                    avatar: Icon(Icons.send_outlined, size: 18),
-                    label: Text('Quick Share'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              const Text(
-                'Ví dụ các ứng dụng đích. Thiết bị sẽ hiển thị danh sách ứng dụng thực tế.',
-                style: TextStyle(color: muted, fontSize: 12),
-              ),
-              const SizedBox(height: 16),
+              if (preview)
+                const InfoStrip(
+                  icon: Icons.science_outlined,
+                  text: 'Mẫu bảng chia sẻ.',
+                ),
+              const SizedBox(height: 12),
               if (!preview)
                 FilledButton.icon(
                   onPressed: () => Navigator.pop(sheet, true),
@@ -266,7 +268,10 @@ Future<bool> confirmDelete(BuildContext context, SavedScan doc) => confirm(
   detail:
       '“${doc.filename}” sẽ bị xóa khỏi ScanPDF trên thiết bị. Bản đã chia sẻ qua ứng dụng khác không bị ảnh hưởng.',
   accept: 'Xóa tài liệu',
+  destructive: true,
 );
+
+enum HomeTab { dashboard, tools, files, account }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
@@ -274,40 +279,188 @@ class HomeScreen extends StatefulWidget {
     required this.store,
     required this.owner,
     required this.onSignOut,
-    this.initialTab = 0,
+    this.initialTab = HomeTab.dashboard,
+    this.listenForShares = false,
   });
   final ScanStore store;
   final String owner;
   final Future<void> Function() onSignOut;
-  final int initialTab;
+  final HomeTab initialTab;
+  final bool listenForShares;
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
   final search = TextEditingController();
-  late int tab = widget.initialTab;
-  bool launching = false, busy = false, grid = false, localOnly = false;
+  late HomeTab tab = widget.initialTab;
+  bool launching = false, busy = false, grid = false;
+  bool handlingShare = false;
   SortScans sort = SortScans.newest;
   @override
   void dispose() {
+    if (widget.listenForShares && pdfToolsAvailable) {
+      shareInbox.setMethodCallHandler(null);
+    }
     search.dispose();
     super.dispose();
   }
 
-  Future<void> scan() async {
+  bool hasDraft = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(refreshDraft());
+    if (widget.listenForShares && pdfToolsAvailable) {
+      shareInbox.setMethodCallHandler((call) async {
+        if (call.method == 'available') unawaited(receiveShares());
+      });
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(receiveShares()),
+      );
+    }
+  }
+
+  Future<void> receiveShares() async {
+    if (!mounted || handlingShare) return;
+    handlingShare = true;
+    final rootContext = context;
+    final store = widget.store;
+    final owner = widget.owner;
+    try {
+      while (mounted) {
+        final batch = await shareInbox.invokeMapMethod<Object?, Object?>(
+          'take',
+        );
+        if (batch == null) return;
+        if (!rootContext.mounted) {
+          await reviewIncoming(null, store, owner, batch);
+          return;
+        }
+        final previous = store.list(owner).firstOrNull?.id;
+        await reviewIncoming(rootContext, store, owner, batch);
+        if (!mounted) return;
+        if (widget.store.list(widget.owner).firstOrNull?.id != previous) {
+          setState(() => tab = HomeTab.files);
+        }
+      }
+    } catch (_) {
+      if (mounted) notice(context, 'Không thể nhận tệp được chia sẻ.');
+    } finally {
+      handlingShare = false;
+    }
+  }
+
+  Future<void> refreshDraft() async {
+    try {
+      final exists = await widget.store.drafts.exists(widget.owner);
+      if (mounted && exists != hasDraft) setState(() => hasDraft = exists);
+    } catch (_) {
+      if (mounted) notice(context, 'Không thể đọc trạng thái bản nháp.');
+    }
+  }
+
+  Future<void> scan({
+    bool card = false,
+    bool resume = false,
+    ScanSource? source,
+  }) async {
     if (launching) return;
+    final previous = widget.store.list(widget.owner).firstOrNull?.id;
     setState(() => launching = true);
     try {
+      if (resume) {
+        final draft = await widget.store.drafts.read(widget.owner);
+        if (!mounted || draft.pages.isEmpty) return;
+        await screen<void>(
+          context,
+          PagesScreen(
+            store: widget.store,
+            owner: widget.owner,
+            initial: draft.pages,
+            card: draft.card,
+          ),
+        );
+        return;
+      }
+      if (await widget.store.drafts.exists(widget.owner) &&
+          mounted &&
+          !await confirm(
+            context,
+            title: 'Bắt đầu bản quét mới?',
+            detail: 'Bản nháp hiện tại sẽ được thay thế khi bạn thêm ảnh mới.',
+            accept: 'Quét mới',
+          )) {
+        return;
+      }
+      if (!mounted) return;
+      var capturedNew = false;
       final pages = await choosePages(
         context,
         allowSample: !widget.owner.startsWith('auth:'),
+        room: card ? 2 : maxPages,
+        preferredSource: source,
+        onCaptured: (pages) {
+          if (pages.isEmpty && !capturedNew) return;
+          capturedNew = pages.isNotEmpty;
+          unawaited(
+            widget.store.drafts
+                .write(widget.owner, pages, card: card)
+                .catchError((Object _) {
+                  if (mounted) {
+                    notice(context, 'Không thể lưu bản nháp trên máy.');
+                  }
+                }),
+          );
+        },
       );
       if (!mounted || pages.isEmpty) return;
       await screen<void>(
         context,
-        PagesScreen(store: widget.store, owner: widget.owner, initial: pages),
+        PagesScreen(
+          store: widget.store,
+          owner: widget.owner,
+          initial: pages,
+          card: card,
+        ),
       );
+    } catch (_) {
+      if (mounted) notice(context, 'Không thể mở bản nháp.');
+    } finally {
+      if (mounted) {
+        await refreshDraft();
+        if (mounted) {
+          final latest = widget.store.list(widget.owner).firstOrNull?.id;
+          setState(() {
+            launching = false;
+            if (latest != null && latest != previous) tab = HomeTab.files;
+          });
+        }
+      }
+    }
+  }
+
+  Future<void> pdfTools(PdfTool tool, {bool fromLibrary = false}) async {
+    if (launching) return;
+    setState(() => launching = true);
+    try {
+      final doc = await screen<SavedScan>(
+        context,
+        PdfToolsScreen(
+          store: widget.store,
+          owner: widget.owner,
+          tool: tool,
+          startFromLibrary: fromLibrary,
+        ),
+      );
+      if (doc != null && mounted) {
+        setState(() => tab = HomeTab.files);
+        await screen<void>(
+          context,
+          SavedResult(store: widget.store, owner: widget.owner, doc: doc),
+        );
+      }
     } finally {
       if (mounted) setState(() => launching = false);
     }
@@ -328,7 +481,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ListTile(
                 title: Text(option.label),
                 trailing: sort == option
-                    ? const Icon(Icons.check, color: red)
+                    ? const Icon(Icons.check, color: accent)
                     : null,
                 selected: sort == option,
                 onTap: () => Navigator.pop(ctx, option),
@@ -351,6 +504,8 @@ class _HomeScreenState extends State<HomeScreen> {
         if (mounted) setState(() {});
       case DocAction.share:
         await shareScan(context, widget.store, widget.owner, doc);
+      case DocAction.saveCopy:
+        await saveScanCopy(context, widget.store, widget.owner, doc);
       case DocAction.rename:
         final name = await requestName(context, doc.name);
         if (!mounted || name == null || name == doc.name) return;
@@ -385,9 +540,397 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final docs = widget.store.list(widget.owner);
+  Widget toolsGrid(BuildContext context) {
+    final session = accountSession(context, widget.owner);
+    final tools = <(IconData, String, String, VoidCallback?)>[
+      (
+        Icons.photo_library_outlined,
+        'Ảnh sang PDF',
+        'Chọn ảnh trên máy',
+        launching ? null : () => scan(source: ScanSource.gallery),
+      ),
+      if (pdfToolsAvailable)
+        (
+          Icons.picture_as_pdf_outlined,
+          'Công cụ PDF',
+          'Nhập, ghép, tách PDF',
+          () => setState(() => tab = HomeTab.tools),
+        ),
+      if (session != null)
+        (
+          Icons.cloud_outlined,
+          'PDF trực tuyến',
+          'Mở thư viện tài khoản',
+          () => screen<void>(
+            context,
+            CloudLibrary(session: session, owner: widget.owner),
+          ),
+        )
+      else if (!widget.owner.startsWith('auth:'))
+        (
+          Icons.description_outlined,
+          'Tài liệu mẫu',
+          'Thử với 3 trang',
+          launching ? null : () => scan(source: ScanSource.sample),
+        ),
+    ];
+    return LayoutBuilder(
+      builder: (context, box) {
+        final largeText = MediaQuery.textScalerOf(context).scale(14) >= 22;
+        final columns = largeText && box.maxWidth < 420
+            ? 1
+            : box.maxWidth >= 620
+            ? 3
+            : box.maxWidth >= 270
+            ? 2
+            : 1;
+        final width = (box.maxWidth - 12 * (columns - 1)) / columns;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Material(
+              shape: const RoundedRectangleBorder(
+                borderRadius: panelRadius,
+                side: BorderSide(color: line),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Ink(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(colors: [accentWash, Colors.white]),
+                ),
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  leading: const IconBadge(Icons.badge_outlined),
+                  title: const Text(
+                    'Quét CCCD',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  subtitle: const Text('Ghép hai mặt trên một trang A4'),
+                  trailing: const Icon(
+                    Icons.arrow_forward_rounded,
+                    color: accent,
+                  ),
+                  onTap: launching
+                      ? null
+                      : () => scan(card: true, source: ScanSource.camera),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              children: List.generate(tools.length, (index) {
+                final spansRow =
+                    columns == 2 &&
+                    tools.length.isOdd &&
+                    index == tools.length - 1;
+                return SizedBox(
+                  width: spansRow ? box.maxWidth : width,
+                  child: toolTile(
+                    context,
+                    tools[index],
+                    compact: columns == 1 || spansRow,
+                  ),
+                );
+              }),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget toolTile(
+    BuildContext context,
+    (IconData, String, String, VoidCallback?) tool, {
+    required bool compact,
+  }) {
+    final (icon, title, subtitle, onTap) = tool;
+    final badge = IconBadge(icon);
+    const arrow = Icon(Icons.arrow_forward_rounded, size: 18, color: muted);
+    final labels = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+        Text(
+          subtitle,
+          style: const TextStyle(fontSize: 13, color: muted, height: 1.3),
+        ),
+      ],
+    );
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: panelRadius,
+        side: BorderSide(color: line),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: compact
+              ? Row(
+                  children: [
+                    badge,
+                    const SizedBox(width: 12),
+                    Expanded(child: labels),
+                    const SizedBox(width: 8),
+                    arrow,
+                  ],
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [badge, arrow],
+                    ),
+                    const SizedBox(height: 8),
+                    labels,
+                  ],
+                ),
+        ),
+      ),
+    );
+  }
+
+  Widget toolsList(BuildContext context, {required bool hasFiles}) {
+    final session = accountSession(context, widget.owner);
+    return ListView(
+      key: const PageStorageKey(HomeTab.tools),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      children: [
+        const SectionTitle('Công cụ tài liệu'),
+        const SizedBox(height: 14),
+        toolGroup('Tạo tài liệu', [
+          toolRow(
+            Icons.photo_library_outlined,
+            'Ảnh sang PDF',
+            'Chọn ảnh trên máy và sắp xếp trang',
+            launching ? null : () => scan(source: ScanSource.gallery),
+          ),
+          toolRow(
+            Icons.badge_outlined,
+            'Quét CCCD',
+            'Chụp hai mặt và ghép trên một trang A4',
+            launching
+                ? null
+                : () => scan(card: true, source: ScanSource.camera),
+          ),
+          toolRow(
+            Icons.collections_outlined,
+            'CCCD từ ảnh',
+            'Chọn ảnh hai mặt đã chụp',
+            launching
+                ? null
+                : () => scan(card: true, source: ScanSource.gallery),
+          ),
+        ]),
+        if (pdfToolsAvailable) ...[
+          const SizedBox(height: 18),
+          toolGroup(
+            'Xử lý PDF',
+            [
+              for (final tool in PdfTool.values)
+                toolRow(
+                  tool.icon,
+                  tool.title,
+                  tool.detail,
+                  launching ? null : () => pdfTools(tool),
+                  trailing: hasFiles && tool != PdfTool.importFile
+                      ? IconButton(
+                          tooltip: '${tool.title} từ thư viện ScanPDF',
+                          onPressed: launching
+                              ? null
+                              : () => pdfTools(tool, fromLibrary: true),
+                          icon: const Icon(Icons.folder_open_outlined),
+                          color: accent,
+                        )
+                      : null,
+                ),
+            ],
+            detail: hasFiles
+                ? 'Nút thư mục mở PDF đã lưu trong ScanPDF.'
+                : null,
+          ),
+        ],
+        if (session != null || !widget.owner.startsWith('auth:')) ...[
+          const SizedBox(height: 18),
+          toolGroup('Thư viện', [
+            if (session != null)
+              toolRow(
+                Icons.cloud_outlined,
+                'PDF trực tuyến',
+                'Mở thư viện tài khoản',
+                () => screen<void>(
+                  context,
+                  CloudLibrary(session: session, owner: widget.owner),
+                ),
+              )
+            else
+              toolRow(
+                Icons.description_outlined,
+                'Tài liệu mẫu',
+                'Thử với 3 trang có sẵn',
+                launching ? null : () => scan(source: ScanSource.sample),
+              ),
+          ]),
+        ],
+      ],
+    );
+  }
+
+  Widget toolGroup(String title, List<Widget> rows, {String? detail}) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        title,
+        style: const TextStyle(
+          color: accent,
+          fontSize: 16,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      if (detail != null) ...[
+        const SizedBox(height: 4),
+        Text(detail, style: const TextStyle(color: muted, fontSize: 13)),
+      ],
+      const SizedBox(height: 8),
+      Material(
+        color: Colors.white,
+        shape: const RoundedRectangleBorder(
+          borderRadius: panelRadius,
+          side: BorderSide(color: line),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          children: [
+            for (final (index, row) in rows.indexed) ...[
+              if (index > 0)
+                const Divider(height: 1, indent: 66, endIndent: 12),
+              row,
+            ],
+          ],
+        ),
+      ),
+    ],
+  );
+
+  Widget toolRow(
+    IconData icon,
+    String title,
+    String detail,
+    VoidCallback? onTap, {
+    Widget? trailing,
+  }) => ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+    leading: IconBadge(icon),
+    title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+    subtitle: Text(
+      detail,
+      style: const TextStyle(color: muted, fontSize: 13, height: 1.3),
+    ),
+    trailing:
+        trailing ??
+        const Icon(Icons.chevron_right_rounded, color: muted, size: 22),
+    onTap: onTap,
+  );
+
+  Widget dashboard(BuildContext context, List<SavedScan> docs) => ListView(
+    key: const PageStorageKey(HomeTab.dashboard),
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+    children: [
+      const WorkspaceBanner(
+        title: 'Quét và xử lý PDF',
+        detail: 'Tạo và lưu hồ sơ ngay trên thiết bị.',
+        icon: Icons.document_scanner_outlined,
+      ),
+      if (hasDraft) ...[
+        const SizedBox(height: 12),
+        Panel(
+          color: accentWash,
+          padding: EdgeInsets.zero,
+          child: ListTile(
+            leading: const Icon(Icons.history, color: accent),
+            title: const Text('Tiếp tục bản nháp'),
+            trailing: const Icon(Icons.arrow_forward),
+            onTap: launching ? null : () => scan(resume: true),
+          ),
+        ),
+      ],
+      const SizedBox(height: 20),
+      LayoutBuilder(
+        builder: (context, box) {
+          final tools = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SectionTitle('Công cụ'),
+              const SizedBox(height: 10),
+              toolsGrid(context),
+            ],
+          );
+          final recent = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Expanded(child: SectionTitle('Tệp gần đây')),
+                  if (docs.isNotEmpty)
+                    TextButton(
+                      onPressed: () => setState(() => tab = HomeTab.files),
+                      child: const Text('Xem tất cả'),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (docs.isEmpty)
+                const Panel(
+                  child: Row(
+                    children: [
+                      IconBadge(Icons.folder_open_outlined),
+                      SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'Chưa có tài liệu',
+                          style: TextStyle(color: muted),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                for (final doc in docs.take(3))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: docCard(doc),
+                  ),
+            ],
+          );
+          if (box.maxWidth >= 740) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(flex: 3, child: tools),
+                const SizedBox(width: 20),
+                Expanded(flex: 2, child: recent),
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [tools, const SizedBox(height: 20), recent],
+          );
+        },
+      ),
+    ],
+  );
+
+  Widget files(List<SavedScan> docs) {
     final query = search.text.trim().toLowerCase();
     final shown =
         docs.where((d) => d.filename.toLowerCase().contains(query)).toList()
@@ -400,222 +943,376 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             },
           );
+    return CustomScrollView(
+      key: const PageStorageKey(HomeTab.files),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      slivers: [
+        if (busy) const SliverToBoxAdapter(child: LinearProgressIndicator()),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: SectionTitle(
+                        'Tệp đã xuất',
+                        subtitle:
+                            '${docs.length} PDF · ${fileSize(docs.fold<int>(0, (sum, doc) => sum + doc.size))}',
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Sắp xếp · ${sort.label}',
+                      icon: const Icon(Icons.sort),
+                      onPressed: selectSort,
+                    ),
+                    IconButton(
+                      tooltip: grid ? 'Xem dạng danh sách' : 'Xem dạng lưới',
+                      icon: Icon(
+                        grid
+                            ? Icons.view_list_outlined
+                            : Icons.grid_view_outlined,
+                      ),
+                      onPressed: () => setState(() => grid = !grid),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Panel(
+                  padding: EdgeInsets.zero,
+                  color: accentWash,
+                  child: StorageLocation(store: widget.store),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: search,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: 'Tìm tài liệu theo tên',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: query.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: 'Xóa tìm kiếm',
+                            icon: const Icon(Icons.close),
+                            onPressed: () => setState(search.clear),
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
+          sliver: shown.isEmpty
+              ? SliverToBoxAdapter(
+                  child: Panel(
+                    padding: EdgeInsets.zero,
+                    child: StatePanel(
+                      icon: docs.isEmpty
+                          ? Icons.folder_open_outlined
+                          : Icons.search_off,
+                      title: docs.isEmpty
+                          ? 'Chưa có tài liệu'
+                          : 'Không tìm thấy tài liệu',
+                      message: docs.isEmpty
+                          ? 'PDF đã lưu sẽ xuất hiện ở đây.'
+                          : 'Thử tìm bằng tên khác.',
+                    ),
+                  ),
+                )
+              : grid
+              ? SliverGrid.builder(
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 230,
+                    mainAxisExtent: 214,
+                    crossAxisSpacing: 10,
+                    mainAxisSpacing: 10,
+                  ),
+                  itemCount: shown.length,
+                  itemBuilder: (_, i) {
+                    final doc = shown[i];
+                    return GridDocCard(
+                      key: ValueKey(doc.id),
+                      store: widget.store,
+                      owner: widget.owner,
+                      doc: doc,
+                      onAction: (value) => action(doc, value),
+                    );
+                  },
+                )
+              : SliverList.builder(
+                  itemCount: shown.length,
+                  itemBuilder: (_, i) => Padding(
+                    key: ValueKey(shown[i].id),
+                    padding: const EdgeInsets.only(bottom: 9),
+                    child: docCard(shown[i]),
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget docCard(SavedScan doc) => DocCard(
+    store: widget.store,
+    owner: widget.owner,
+    doc: doc,
+    onAction: (value) => action(doc, value),
+  );
+
+  Widget navItem(HomeTab target, IconData icon, String label) => Expanded(
+    child: _HomeNavItem(
+      icon: icon,
+      label: label,
+      selected: tab == target,
+      onTap: () {
+        FocusScope.of(context).unfocus();
+        setState(() => tab = target);
+      },
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final docs = widget.store.list(widget.owner);
+    final largeText = MediaQuery.textScalerOf(context).scale(12) > 17;
     return Scaffold(
       appBar: AppBar(
         title: const Row(
           children: [BrandMark(size: 34), SizedBox(width: 10), Text('ScanPDF')],
         ),
-        actions: [
-          if (tab == 0)
-            IconButton(
-              tooltip: 'Tài khoản',
-              onPressed: () => setState(() => tab = 1),
-              icon: const CircleAvatar(
-                radius: 15,
-                backgroundColor: blush,
-                foregroundColor: red,
-                child: Icon(Icons.person, size: 17),
-              ),
-            ),
-        ],
       ),
-      body: tab == 1
-          ? AccountView(
-              store: widget.store,
-              owner: widget.owner,
-              onRefresh: () => setState(() {}),
-              onSignOut: widget.onSignOut,
-            )
-          : SafeArea(
-              top: false,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (busy) const LinearProgressIndicator(),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SectionTitle(
-                          'Thư viện tài liệu',
-                          subtitle:
-                              '${docs.length} tài liệu  •  ${fileSize(docs.fold<int>(0, (s, d) => s + d.size))} trên máy',
+      body: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.only(bottom: 32),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 920),
+            child: switch (tab) {
+              HomeTab.dashboard => dashboard(context, docs),
+              HomeTab.tools => toolsList(context, hasFiles: docs.isNotEmpty),
+              HomeTab.files => files(docs),
+              HomeTab.account => AccountView(
+                store: widget.store,
+                owner: widget.owner,
+                onRefresh: () => setState(() {}),
+                onSignOut: widget.onSignOut,
+              ),
+            },
+          ),
+        ),
+      ),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
+      floatingActionButton: _ScanButton(
+        onPressed: launching ? null : () => scan(source: ScanSource.camera),
+      ),
+      bottomNavigationBar: BottomAppBar(
+        color: Theme.of(context).colorScheme.surface,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: accent.withValues(alpha: .19),
+        elevation: 5,
+        height: largeText ? 88 : 72,
+        padding: EdgeInsets.zero,
+        shape: const CircularNotchedRectangle(),
+        notchMargin: 6,
+        child: Row(
+          children: [
+            navItem(HomeTab.dashboard, Icons.dashboard_outlined, 'Tổng quan'),
+            navItem(HomeTab.tools, Icons.widgets_outlined, 'Công cụ'),
+            SizedBox(
+              width: largeText ? 96 : 74,
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: InkWell(
+                  excludeFromSemantics: true,
+                  onTap: launching
+                      ? null
+                      : () => scan(source: ScanSource.camera),
+                  child: const ExcludeSemantics(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(4, 4, 4, 8),
+                      child: Text(
+                        'Quét mới',
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: accent,
+                          fontWeight: FontWeight.w800,
                         ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          controller: search,
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(
-                            hintText: 'Tìm tài liệu theo tên…',
-                            prefixIcon: const Icon(Icons.search),
-                            suffixIcon: search.text.isEmpty
-                                ? null
-                                : IconButton(
-                                    tooltip: 'Xóa tìm kiếm',
-                                    onPressed: () {
-                                      search.clear();
-                                      setState(() {});
-                                    },
-                                    icon: const Icon(Icons.close),
-                                  ),
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                heightFactor: 1,
-                                child: TextButton.icon(
-                                  onPressed: selectSort,
-                                  icon: const Icon(Icons.swap_vert),
-                                  label: Text(sort.label),
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: grid
-                                  ? 'Xem dạng danh sách'
-                                  : 'Xem dạng lưới',
-                              icon: Icon(
-                                grid
-                                    ? Icons.view_list_outlined
-                                    : Icons.grid_view_outlined,
-                              ),
-                              onPressed: () => setState(() => grid = !grid),
-                            ),
-                          ],
-                        ),
-                        SizedBox(
-                          height: 48,
-                          child: ListView(
-                            scrollDirection: Axis.horizontal,
-                            children: [
-                              ChoiceChip(
-                                label: Text('Tất cả (${docs.length})'),
-                                selected: !localOnly,
-                                onSelected: (_) =>
-                                    setState(() => localOnly = false),
-                              ),
-                              const SizedBox(width: 6),
-                              ChoiceChip(
-                                label: const Text('Đã lưu trên máy'),
-                                selected: localOnly,
-                                onSelected: (_) =>
-                                    setState(() => localOnly = true),
-                              ),
-                              const SizedBox(width: 6),
-                              if (accountSession(context, widget.owner)
-                                  case final session?)
-                                ActionChip(
-                                  label: const Text('Thư viện trực tuyến'),
-                                  avatar: const Icon(Icons.cloud_outlined),
-                                  onPressed: () => screen<void>(
-                                    context,
-                                    CloudLibrary(
-                                      session: session,
-                                      owner: widget.owner,
-                                    ),
-                                  ),
-                                )
-                              else
-                                ActionChip(
-                                  label: const Text('Đang đồng bộ · Mẫu'),
-                                  onPressed: () => screen<void>(
-                                    context,
-                                    const UploadPreview(),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
-                  Expanded(
-                    child: shown.isEmpty
-                        ? StatePanel(
-                            icon: docs.isEmpty
-                                ? Icons.folder_open_outlined
-                                : Icons.search_off,
-                            title: docs.isEmpty
-                                ? 'Chưa có tài liệu'
-                                : 'Không tìm thấy tài liệu',
-                            message: docs.isEmpty
-                                ? 'Quét giấy tờ hoặc chọn ảnh để tạo PDF đầu tiên.'
-                                : 'Thử tìm bằng tên khác.',
-                            action: docs.isEmpty
-                                ? OutlinedButton(
-                                    onPressed: launching ? null : scan,
-                                    child: const Text('Quét tài liệu đầu tiên'),
-                                  )
-                                : null,
-                          )
-                        : grid
-                        ? GridView.builder(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
-                            gridDelegate:
-                                const SliverGridDelegateWithMaxCrossAxisExtent(
-                                  maxCrossAxisExtent: 230,
-                                  mainAxisExtent: 218,
-                                  crossAxisSpacing: 10,
-                                  mainAxisSpacing: 10,
-                                ),
-                            itemCount: shown.length,
-                            itemBuilder: (_, i) => GridDocCard(
-                              key: ValueKey(shown[i].id),
-                              store: widget.store,
-                              owner: widget.owner,
-                              doc: shown[i],
-                              onAction: (a) => action(shown[i], a),
-                            ),
-                          )
-                        : ListView.separated(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 96),
-                            itemCount: shown.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: 10),
-                            itemBuilder: (ctx, i) => DocCard(
-                              key: ValueKey(shown[i].id),
-                              store: widget.store,
-                              owner: widget.owner,
-                              doc: shown[i],
-                              onAction: (a) => action(shown[i], a),
-                            ),
-                          ),
-                  ),
-                ],
+                ),
               ),
             ),
-      floatingActionButton: tab != 0
-          ? null
-          : FloatingActionButton.extended(
-              backgroundColor: red,
-              foregroundColor: Colors.white,
-              onPressed: launching ? null : scan,
-              icon: const Icon(Icons.document_scanner_outlined),
-              label: const Text('Quét mới'),
-            ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: tab,
-        onDestinationSelected: (i) => setState(() => tab = i),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.folder_outlined),
-            selectedIcon: Icon(Icons.folder, color: red),
-            label: 'Thư viện',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person, color: red),
-            label: 'Tài khoản',
-          ),
-        ],
+            navItem(HomeTab.files, Icons.folder_outlined, 'Tệp'),
+            navItem(HomeTab.account, Icons.person_outline, 'Tài khoản'),
+          ],
+        ),
       ),
     );
   }
+}
+
+class _ScanButton extends StatefulWidget {
+  const _ScanButton({required this.onPressed});
+
+  final VoidCallback? onPressed;
+
+  @override
+  State<_ScanButton> createState() => _ScanButtonState();
+}
+
+class _ScanButtonState extends State<_ScanButton> {
+  static const _shape = CircleBorder(
+    side: BorderSide(color: mintOutline, width: 1.5),
+  );
+  static const _gloss = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xffeefbf5), mint, Color(0xff91d4bb)],
+    stops: [0, .48, 1],
+  );
+  int? _pressedPointer;
+
+  @override
+  void didUpdateWidget(covariant _ScanButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onPressed == null) _pressedPointer = null;
+  }
+
+  void _release(PointerEvent event) {
+    if (_pressedPointer == event.pointer) {
+      setState(() => _pressedPointer = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onPressed != null;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final pressed = _pressedPointer != null;
+    return Tooltip(
+      message: 'Mở máy quét',
+      child: Semantics(
+        button: true,
+        enabled: enabled,
+        child: SizedBox.square(
+          dimension: 64,
+          child: Listener(
+            onPointerDown: enabled && !reduceMotion
+                ? (event) {
+                    if (event.buttons == kPrimaryButton &&
+                        _pressedPointer == null) {
+                      setState(() => _pressedPointer = event.pointer);
+                    }
+                  }
+                : null,
+            onPointerUp: _release,
+            onPointerCancel: _release,
+            child: TweenAnimationBuilder<double>(
+              duration: reduceMotion
+                  ? Duration.zero
+                  : Duration(milliseconds: pressed ? 90 : 140),
+              curve: Curves.easeOutCubic,
+              tween: Tween<double>(
+                begin: 1,
+                end: pressed && !reduceMotion ? .95 : 1,
+              ),
+              builder: (context, scale, child) => Transform.scale(
+                scale: scale,
+                transformHitTests: false,
+                child: child,
+              ),
+              child: Material(
+                color: mist,
+                shape: _shape,
+                elevation: enabled ? 6 : 0,
+                shadowColor: const Color(0x99315e50),
+                clipBehavior: Clip.antiAlias,
+                child: Ink(
+                  decoration: ShapeDecoration(
+                    shape: const CircleBorder(),
+                    gradient: enabled ? _gloss : null,
+                  ),
+                  child: InkWell(
+                    customBorder: const CircleBorder(),
+                    splashFactory: reduceMotion ? NoSplash.splashFactory : null,
+                    onTap: widget.onPressed,
+                    child: const Icon(
+                      Icons.document_scanner_outlined,
+                      color: accent,
+                      size: 30,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeNavItem extends StatelessWidget {
+  const _HomeNavItem({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    selected: selected,
+    button: true,
+    child: InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: selected ? accentWash : Colors.transparent,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                child: Icon(icon, size: 21, color: selected ? accent : muted),
+              ),
+            ),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.2,
+                fontWeight: FontWeight.w700,
+                color: selected ? accent : muted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _DocumentThumbnail extends StatefulWidget {
@@ -653,7 +1350,7 @@ class _DocumentThumbnailState extends State<_DocumentThumbnail> {
           )
         : Icon(
             Icons.picture_as_pdf_outlined,
-            color: red,
+            color: accent,
             size: widget.iconSize,
           ),
   );
@@ -716,7 +1413,7 @@ class GridDocCard extends StatelessWidget {
             ),
             PopupMenuButton<DocAction>(
               tooltip: 'Tùy chọn tài liệu',
-              itemBuilder: (_) => documentMenu(),
+              itemBuilder: (_) => documentMenu(includeSave: !store.inMemory),
               onSelected: onAction,
             ),
           ],
@@ -806,7 +1503,7 @@ class DocCard extends StatelessWidget {
               ),
               PopupMenuButton<DocAction>(
                 tooltip: 'Tùy chọn tài liệu',
-                itemBuilder: (_) => documentMenu(),
+                itemBuilder: (_) => documentMenu(includeSave: !store.inMemory),
                 onSelected: onAction,
               ),
             ],
@@ -836,15 +1533,72 @@ class _PdfViewerState extends State<PdfViewer> {
   final pageController = PageController();
   final transform = TransformationController();
   double zoom = 1;
-  late List<Future<Uint8List>> pages = List.generate(
-    doc.count,
-    (i) => widget.store.page(widget.owner, doc, i),
-  );
+  final pages = <int, Future<Uint8List>>{};
+  Future<engine.PdfDocument>? _document;
+
+  Future<engine.PdfDocument> pdfDocument() {
+    return _document ??= (() async {
+      return openPdf(await widget.store.pdf(widget.owner, doc));
+    })();
+  }
+
+  Future<Uint8List> pageImage(int index) {
+    final load = pages.remove(index) ?? _loadPage(index);
+    pages[index] = load;
+    if (pages.length > 10) pages.remove(pages.keys.first);
+    return load;
+  }
+
+  Future<Uint8List> _loadPage(int index) async {
+    if (!doc.imported) return widget.store.page(widget.owner, doc, index);
+    final pdf = await pdfDocument();
+    if (!mounted) throw StateError('PDF viewer was closed');
+    return pdfPageJpeg(pdf.pages[index]);
+  }
+
+  Future<void> findText() async {
+    final selected = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _PdfFindSheet(document: pdfDocument),
+    );
+    if (mounted && selected != null && pageController.hasClients) {
+      pageController.jumpToPage(selected);
+    }
+  }
+
+  Future<void> readCurrentPage() async {
+    try {
+      final bytes = await pageImage(index);
+      final lines = await recognizeScan(bytes);
+      if (mounted) await screen<void>(context, OcrReview(initial: lines));
+    } catch (_) {
+      if (mounted) notice(context, 'Không thể nhận dạng chữ trên trang này.');
+    }
+  }
+
+  Future<void> openTools() async {
+    final result = await screen<SavedScan>(
+      context,
+      PdfToolsScreen(store: widget.store, owner: widget.owner, initial: doc),
+    );
+    if (mounted && result != null) {
+      await screen<void>(
+        context,
+        SavedResult(store: widget.store, owner: widget.owner, doc: result),
+      );
+    }
+  }
+
   int index = 0;
   bool busy = false;
 
   @override
   void dispose() {
+    final current = _document;
+    if (current != null) {
+      unawaited(current.then((pdf) => pdf.dispose()).catchError((Object _) {}));
+    }
     pageController.dispose();
     transform.dispose();
     super.dispose();
@@ -869,7 +1623,13 @@ class _PdfViewerState extends State<PdfViewer> {
             ListTile(
               leading: const Icon(Icons.description_outlined),
               title: const Text('Định dạng'),
-              subtitle: Text('PDF dạng ảnh • ${doc.paper.label}'),
+              subtitle: Text(
+                doc.imported
+                    ? 'PDF nhập từ tệp'
+                    : doc.searchable
+                    ? 'PDF có lớp chữ • ${doc.paper.label}'
+                    : 'PDF dạng ảnh • ${doc.paper.label}',
+              ),
             ),
             ListTile(
               leading: const Icon(Icons.layers_outlined),
@@ -901,14 +1661,33 @@ class _PdfViewerState extends State<PdfViewer> {
                 store: widget.store,
                 doc: doc,
               ),
-            ListTile(
-              leading: const Icon(Icons.document_scanner_outlined),
-              title: const Text('Nhận dạng văn bản (OCR) · Mẫu'),
-              onTap: () {
-                Navigator.pop(sheet);
-                screen<void>(context, const OcrPreview());
-              },
-            ),
+            if (ocrAvailable)
+              ListTile(
+                leading: const Icon(Icons.document_scanner_outlined),
+                title: const Text('Đọc chữ trên trang này'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(readCurrentPage());
+                },
+              ),
+            if (canSaveCopy && !widget.store.inMemory)
+              ListTile(
+                leading: const Icon(Icons.save_alt),
+                title: const Text('Lưu bản sao'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(action(DocAction.saveCopy));
+                },
+              ),
+            if (pdfToolsAvailable)
+              ListTile(
+                leading: const Icon(Icons.content_cut_outlined),
+                title: const Text('Ghép hoặc trích trang'),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(openTools());
+                },
+              ),
             ListTile(
               leading: const Icon(Icons.print_outlined),
               title: const Text('In tài liệu · Mẫu'),
@@ -958,7 +1737,7 @@ class _PdfViewerState extends State<PdfViewer> {
               },
             ),
             ListTile(
-              leading: const Icon(Icons.delete_outline, color: red),
+              leading: const Icon(Icons.delete_outline, color: accent),
               title: const Text('Xóa tài liệu'),
               onTap: () {
                 Navigator.pop(sheet);
@@ -974,7 +1753,7 @@ class _PdfViewerState extends State<PdfViewer> {
   Future<void> sharePage() async {
     try {
       final pageIndex = index;
-      final bytes = await pages[pageIndex];
+      final bytes = await pageImage(pageIndex);
       final name = '${doc.name}-trang-${pageIndex + 1}.jpg';
       await Share.shareXFiles(
         [XFile.fromData(bytes, mimeType: 'image/jpeg', name: name)],
@@ -1014,8 +1793,8 @@ class _PdfViewerState extends State<PdfViewer> {
                   itemCount: doc.count,
                   itemBuilder: (context, i) => OutlinedButton(
                     style: OutlinedButton.styleFrom(
-                      backgroundColor: index == i ? blush : Colors.white,
-                      side: BorderSide(color: index == i ? red : line),
+                      backgroundColor: index == i ? accentWash : Colors.white,
+                      side: BorderSide(color: index == i ? accent : line),
                       padding: const EdgeInsets.all(6),
                     ),
                     onPressed: () => Navigator.pop(sheetContext, i),
@@ -1023,7 +1802,7 @@ class _PdfViewerState extends State<PdfViewer> {
                       children: [
                         Expanded(
                           child: FutureBuilder<Uint8List>(
-                            future: pages[i],
+                            future: pageImage(i),
                             builder: (_, result) {
                               return result.hasData
                                   ? Image.memory(
@@ -1056,6 +1835,9 @@ class _PdfViewerState extends State<PdfViewer> {
     if (busy) return;
     if (action == DocAction.share) {
       return shareScan(context, widget.store, widget.owner, doc);
+    }
+    if (action == DocAction.saveCopy) {
+      return saveScanCopy(context, widget.store, widget.owner, doc);
     }
     try {
       if (action == DocAction.rename) {
@@ -1090,6 +1872,12 @@ class _PdfViewerState extends State<PdfViewer> {
     appBar: AppBar(
       title: Text(doc.filename, maxLines: 1, overflow: TextOverflow.ellipsis),
       actions: [
+        if (pdfToolsAvailable && (doc.searchable || doc.imported))
+          IconButton(
+            tooltip: 'Tìm trong PDF',
+            onPressed: findText,
+            icon: const Icon(Icons.search),
+          ),
         IconButton(
           tooltip: 'Chia sẻ PDF',
           onPressed: busy ? null : () => action(DocAction.share),
@@ -1127,7 +1915,7 @@ class _PdfViewerState extends State<PdfViewer> {
         ),
         Expanded(
           child: ColoredBox(
-            color: const Color(0xffeae8e9),
+            color: mist,
             child: PageView.builder(
               controller: pageController,
               scrollDirection: Axis.vertical,
@@ -1137,7 +1925,7 @@ class _PdfViewerState extends State<PdfViewer> {
                 setZoom(1);
               },
               itemBuilder: (context, i) => FutureBuilder<Uint8List>(
-                future: pages[i],
+                future: pageImage(i),
                 builder: (context, s) {
                   if (s.hasError) {
                     return StatePanel(
@@ -1145,13 +1933,7 @@ class _PdfViewerState extends State<PdfViewer> {
                       title: 'Không thể mở trang PDF',
                       message: 'Tệp xem trước có thể chưa được lưu đầy đủ.',
                       action: OutlinedButton(
-                        onPressed: () => setState(
-                          () => pages[i] = widget.store.page(
-                            widget.owner,
-                            doc,
-                            i,
-                          ),
-                        ),
+                        onPressed: () => setState(() => pages.remove(i)),
                         child: const Text('Thử lại'),
                       ),
                     );
@@ -1244,6 +2026,100 @@ class _PdfViewerState extends State<PdfViewer> {
             label: const Text('Chia sẻ PDF'),
           ),
         ],
+      ),
+    ),
+  );
+}
+
+class _PdfFindSheet extends StatefulWidget {
+  const _PdfFindSheet({required this.document});
+  final Future<engine.PdfDocument> Function() document;
+  @override
+  State<_PdfFindSheet> createState() => _PdfFindSheetState();
+}
+
+class _PdfFindSheetState extends State<_PdfFindSheet> {
+  final query = TextEditingController();
+  List<int>? matches;
+  String? error;
+  bool searching = false;
+
+  @override
+  void dispose() {
+    query.dispose();
+    super.dispose();
+  }
+
+  Future<void> find() async {
+    final value = query.text.trim().toLowerCase();
+    if (value.isEmpty || searching) return;
+    setState(() {
+      searching = true;
+      matches = null;
+      error = null;
+    });
+    try {
+      final document = await widget.document();
+      final found = <int>[];
+      for (final (i, page) in document.pages.indexed) {
+        if (!mounted) return;
+        final text = await page.loadText();
+        if (text?.fullText.toLowerCase().contains(value) ?? false) found.add(i);
+      }
+      if (mounted) setState(() => matches = found);
+    } catch (_) {
+      if (mounted) setState(() => error = 'Không thể đọc lớp chữ của PDF.');
+    } finally {
+      if (mounted) setState(() => searching = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        MediaQuery.viewInsetsOf(context).bottom + 12,
+      ),
+      child: SizedBox(
+        height: 300,
+        child: Column(
+          children: [
+            TextField(
+              controller: query,
+              enabled: !searching,
+              maxLength: 120,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => find(),
+              decoration: InputDecoration(
+                labelText: 'Tìm trong PDF',
+                counterText: '',
+                suffixIcon: IconButton(
+                  tooltip: 'Tìm chữ',
+                  onPressed: searching ? null : find,
+                  icon: const Icon(Icons.search),
+                ),
+              ),
+            ),
+            if (searching) const LinearProgressIndicator(),
+            if (error != null) ListTile(title: Text(error!)),
+            if (matches case final pages?)
+              Expanded(
+                child: pages.isEmpty
+                    ? const Center(child: Text('Không tìm thấy chữ phù hợp.'))
+                    : ListView.builder(
+                        itemCount: pages.length,
+                        itemBuilder: (_, i) => ListTile(
+                          leading: const Icon(Icons.description_outlined),
+                          title: Text('Trang ${pages[i] + 1}'),
+                          onTap: () => Navigator.pop(context, pages[i]),
+                        ),
+                      ),
+              ),
+          ],
+        ),
       ),
     ),
   );

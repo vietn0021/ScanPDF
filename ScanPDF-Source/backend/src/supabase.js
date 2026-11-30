@@ -40,10 +40,23 @@ export function supabaseServices({url, publishableKey, secretKey, emailRedirect}
   }
   const authClient = () => createClient(url, publishableKey, noSession);
   const verifier = authClient();
-  const server = createClient(url, secretKey, noSession);
+  const server = createClient(url, secretKey, {...noSession, global: {
+    fetch: (input, init = {}) => {
+      const timeout = AbortSignal.timeout(30_000);
+      const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+      return fetch(input, {...init, signal});
+    },
+  }});
   const issuer = `${url.replace(/\/$/, '')}/auth/v1`;
   const table = () => server.from('cloud_documents');
   const files = server.storage.from(bucket);
+  async function removeFile(key) {
+    const {error} = await files.remove([key]);
+    if (error && !['404', 'NoSuchKey', 'ResourceNotFound'].some(code =>
+      [error.statusCode, error.status, error.error, error.code].some(value => String(value) === code))) {
+      throw unavailable();
+    }
+  }
 
   return {
     auth: {
@@ -117,6 +130,7 @@ export function supabaseServices({url, publishableKey, secretKey, emailRedirect}
         if (result.error?.code === 'SPQ01') {
           throw new ApiError(413, 'QUOTA_EXCEEDED', 'Thư viện trực tuyến đã đạt hạn mức.');
         }
+        if (result.error?.code === 'SPQ02') throw unavailable();
         return requireData(result);
       },
       async put(key, bytes) {
@@ -133,7 +147,7 @@ export function supabaseServices({url, publishableKey, secretKey, emailRedirect}
       },
       async ready(owner, id) {
         return requireData(await table().update({status: 'ready'}).eq('owner_id', owner).eq('id', id)
-          .select(publicFields).single());
+          .in('status', ['pending', 'ready']).select(publicFields).single());
       },
       async list(owner, cursor) {
         let q = table().select(publicFields).eq('owner_id', owner).eq('status', 'ready')
@@ -148,13 +162,21 @@ export function supabaseServices({url, publishableKey, secretKey, emailRedirect}
       async remove(owner, id) {
         const row = await this.find(owner, id);
         if (!row) throw missing();
-        const {error} = await files.remove([row.object_key]);
-        // Storage may return an empty success for a missing object.
-        if (error && !['404', 'NoSuchKey', 'ResourceNotFound'].some(code =>
-          [error.statusCode, error.status, error.error, error.code].some(value => String(value) === code))) {
-          throw unavailable();
-        }
+        await removeFile(row.object_key);
         requireData(await table().delete().eq('owner_id', owner).eq('id', id));
+      },
+      async cleanupExpired() {
+        const rows = requireData(await server.rpc('scanpdf_claim_expired_uploads'));
+        let failed = 0;
+        for (const row of rows) {
+          try {
+            await removeFile(row.object_key);
+            requireData(await table().delete().eq('id', row.id).eq('status', 'purging'));
+          } catch {
+            failed++;
+          }
+        }
+        return failed;
       },
     },
   };

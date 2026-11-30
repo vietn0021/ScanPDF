@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart' show DeviceOrientation;
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -8,8 +12,10 @@ import 'common.dart';
 import 'scan_data.dart';
 
 class CameraScreen extends StatefulWidget {
-  const CameraScreen({super.key, this.sample});
+  const CameraScreen({super.key, this.sample, this.limit = 50, this.onChanged});
   final ScanPage? sample;
+  final int limit;
+  final void Function(List<ScanPage>)? onChanged;
   @override
   State<CameraScreen> createState() => _CameraScreenState();
 }
@@ -25,6 +31,12 @@ class _CameraScreenState extends State<CameraScreen>
   Future<void>? closing;
   bool automatic = true;
   int guide = 0;
+  bool autoCapture = false, processingFrame = false, streamChanging = false;
+  List<Offset>? liveCorners;
+  final frameClock = Stopwatch()..start();
+  int lastFrame = 0, stableFrames = 0;
+
+  void pagesChanged() => widget.onChanged?.call(List.of(pages));
   @override
   void initState() {
     super.initState();
@@ -52,6 +64,8 @@ class _CameraScreenState extends State<CameraScreen>
         ready = false;
         camera = null;
         torch = false;
+        liveCorners = null;
+        stableFrames = 0;
       });
       closing = old.dispose().catchError((Object _) {});
     } else if (state == AppLifecycleState.resumed &&
@@ -92,6 +106,7 @@ class _CameraScreenState extends State<CameraScreen>
         ),
         ResolutionPreset.high,
         enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.yuv420,
       );
       await next.initialize();
       if (!mounted || backgrounded) {
@@ -103,6 +118,7 @@ class _CameraScreenState extends State<CameraScreen>
         camera = next;
         ready = true;
       });
+      await syncStream();
     } on CameraException catch (e) {
       await next?.dispose();
       if (!mounted) return;
@@ -129,12 +145,132 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  Future<void> syncStream() async {
+    final current = camera;
+    if (current == null || streamChanging || !current.value.isInitialized) {
+      return;
+    }
+    streamChanging = true;
+    try {
+      final shouldStream =
+          automatic && !busy && captured == null && pages.length < widget.limit;
+      if (shouldStream && !current.value.isStreamingImages) {
+        await current.startImageStream(
+          (frame) => unawaited(guideFrame(current, frame)),
+        );
+      } else if (!shouldStream && current.value.isStreamingImages) {
+        await current.stopImageStream();
+      }
+    } catch (_) {
+      // Manual capture remains available on cameras without a supported stream.
+    } finally {
+      streamChanging = false;
+    }
+  }
+
+  Future<void> guideFrame(CameraController current, CameraImage frame) async {
+    if (!mounted ||
+        camera != current ||
+        busy ||
+        !automatic ||
+        captured != null ||
+        processingFrame ||
+        frameClock.elapsedMilliseconds - lastFrame < 180 ||
+        frame.planes.isEmpty) {
+      return;
+    }
+    processingFrame = true;
+    lastFrame = frameClock.elapsedMilliseconds;
+    try {
+      final plane = frame.planes.first;
+      final stride = plane.bytesPerPixel ?? 1;
+      final factor = math.min(1.0, 160 / math.max(frame.width, frame.height));
+      final w = (frame.width * factor).round();
+      final h = (frame.height * factor).round();
+      if (w < 16 || h < 16 || frame.format.group != ImageFormatGroup.yuv420) {
+        return;
+      }
+      final pixels = Uint8List(w * h);
+      for (var y = 0; y < h; y++) {
+        final offset = (y * frame.height ~/ h) * plane.bytesPerRow;
+        for (var x = 0; x < w; x++) {
+          pixels[y * w + x] =
+              plane.bytes[offset + (x * frame.width ~/ w) * stride];
+        }
+      }
+      final detected = await detectPaperFrame(pixels, w, h);
+      if (!mounted ||
+          camera != current ||
+          busy ||
+          captured != null ||
+          !automatic) {
+        return;
+      }
+      final old = liveCorners;
+      final next = detected?.map((p) => previewPoint(p, current)).toList();
+      final steady =
+          next != null &&
+          old != null &&
+          next.indexed.every(
+            (part) => (part.$2 - old[part.$1]).distance < .035,
+          );
+      stableFrames = steady ? stableFrames + 1 : 0;
+      if (next != null || old != null) setState(() => liveCorners = next);
+      if (stableFrames >= 3 && autoCapture && !streamChanging) {
+        unawaited(capture());
+      }
+    } catch (_) {
+      if (mounted && liveCorners != null) setState(() => liveCorners = null);
+      stableFrames = 0;
+    } finally {
+      processingFrame = false;
+    }
+  }
+
+  Offset previewPoint(Offset point, CameraController current) {
+    final device = switch (current.value.deviceOrientation) {
+      DeviceOrientation.portraitUp => 0,
+      DeviceOrientation.landscapeLeft => 90,
+      DeviceOrientation.portraitDown => 180,
+      DeviceOrientation.landscapeRight => 270,
+    };
+    final front =
+        current.description.lensDirection == CameraLensDirection.front;
+    final rotation =
+        (current.description.sensorOrientation + (front ? device : -device)) %
+        360;
+    final rotated = switch (rotation) {
+      90 => Offset(1 - point.dy, point.dx),
+      180 => Offset(1 - point.dx, 1 - point.dy),
+      270 => Offset(point.dy, 1 - point.dx),
+      _ => point,
+    };
+    return front ? Offset(1 - rotated.dx, rotated.dy) : rotated;
+  }
+
+  void resetGuide() {
+    liveCorners = null;
+    stableFrames = 0;
+  }
+
   Future<void> capture() async {
     final current = camera;
     final sample = widget.sample;
-    if ((current == null && sample == null) || !ready || busy) return;
-    setState(() => busy = true);
+    if ((current == null && sample == null) ||
+        !ready ||
+        busy ||
+        streamChanging ||
+        pages.length >= widget.limit) {
+      return;
+    }
+    setState(() {
+      busy = true;
+      resetGuide();
+    });
     try {
+      if (current?.value.isStreamingImages == true) {
+        await current!.stopImageStream();
+      }
       final data =
           sample?.bytes ??
           await normalizePhoto(
@@ -149,14 +285,18 @@ class _CameraScreenState extends State<CameraScreen>
     } catch (_) {
       if (mounted) notice(context, 'Không chụp được ảnh. Vui lòng thử lại.');
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() => busy = false);
+        unawaited(syncStream());
+      }
     }
   }
 
   Future<void> importPhotos() async {
-    if (busy) return;
+    if (busy || pages.length >= widget.limit) return;
     if (widget.sample case final sample?) {
       setState(() => pages.add(sample));
+      pagesChanged();
       return;
     }
     setState(() => busy = true);
@@ -167,7 +307,7 @@ class _CameraScreenState extends State<CameraScreen>
       );
       final imported = <ScanPage>[];
       var skipped = 0;
-      for (final image in images) {
+      for (final image in images.take(widget.limit - pages.length)) {
         try {
           imported.add(
             ScanPage(await normalizePhoto(await image.readAsBytes())),
@@ -178,11 +318,15 @@ class _CameraScreenState extends State<CameraScreen>
       }
       if (!mounted) return;
       setState(() => pages.addAll(imported));
+      if (imported.isNotEmpty) pagesChanged();
       if (skipped > 0) notice(context, 'Không thể mở $skipped ảnh đã chọn.');
     } catch (_) {
       if (mounted) notice(context, 'Không thể mở thư viện ảnh.');
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() => busy = false);
+        unawaited(syncStream());
+      }
     }
   }
 
@@ -205,6 +349,7 @@ class _CameraScreenState extends State<CameraScreen>
           if (didPop) return;
           if (captured != null) {
             setState(() => captured = null);
+            unawaited(syncStream());
             return;
           }
           if (await confirm(
@@ -212,9 +357,11 @@ class _CameraScreenState extends State<CameraScreen>
                 title: 'Bỏ các ảnh vừa chụp?',
                 detail: 'Các ảnh chưa được thêm vào tài liệu.',
                 accept: 'Bỏ ảnh',
+                destructive: true,
                 cancel: 'Chụp tiếp',
               ) &&
               context.mounted) {
+            widget.onChanged?.call(const []);
             Navigator.pop(context);
           }
         },
@@ -256,7 +403,9 @@ class _CameraScreenState extends State<CameraScreen>
                     children: [
                       Text(
                         automatic
-                            ? 'Giữ yên máy · Tự căn mép sau khi chụp'
+                            ? autoCapture
+                                  ? 'Giữ yên máy để tự chụp'
+                                  : 'Đưa đủ bốn góc vào khung'
                             : 'Đặt tài liệu trong khung · Căn mép thủ công',
                         style: TextStyle(color: Colors.white70),
                         textAlign: TextAlign.center,
@@ -270,8 +419,13 @@ class _CameraScreenState extends State<CameraScreen>
                         selected: {automatic},
                         onSelectionChanged: busy
                             ? null
-                            : (value) =>
-                                  setState(() => automatic = value.first),
+                            : (value) {
+                                setState(() {
+                                  automatic = value.first;
+                                  resetGuide();
+                                });
+                                unawaited(syncStream());
+                              },
                       ),
                       const SizedBox(height: 12),
                       Expanded(
@@ -288,30 +442,62 @@ class _CameraScreenState extends State<CameraScreen>
                                   )
                                 else
                                   CameraPreview(camera!),
-                                Positioned.fill(
-                                  child: IgnorePointer(
-                                    child: FractionallySizedBox(
-                                      widthFactor: .8,
-                                      heightFactor: [.82, .50, .87, .72][guide],
-                                      child: DecoratedBox(
-                                        decoration: BoxDecoration(
-                                          border: Border.all(
-                                            color: red,
-                                            width: 2,
-                                          ),
-                                          borderRadius: BorderRadius.circular(
-                                            8,
+                                if (liveCorners case final corners?)
+                                  Positioned.fill(
+                                    child: IgnorePointer(
+                                      child: CustomPaint(
+                                        painter: _LiveGuide(
+                                          corners,
+                                          stableFrames > 1,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  Positioned.fill(
+                                    child: IgnorePointer(
+                                      child: FractionallySizedBox(
+                                        widthFactor: .8,
+                                        heightFactor: [
+                                          .82,
+                                          .50,
+                                          .87,
+                                          .72,
+                                        ][guide],
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            border: Border.all(
+                                              color: mint,
+                                              width: 2,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
                               ],
                             ),
                           ),
                         ),
                       ),
+                      if (automatic && widget.sample == null)
+                        SwitchListTile.adaptive(
+                          dense: true,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                          ),
+                          title: const Text('Tự chụp khi khung ổn định'),
+                          value: autoCapture,
+                          onChanged: busy
+                              ? null
+                              : (value) => setState(() {
+                                  autoCapture = value;
+                                  stableFrames = 0;
+                                }),
+                        ),
                       const SizedBox(height: 8),
                       SizedBox(
                         height: 48,
@@ -345,7 +531,10 @@ class _CameraScreenState extends State<CameraScreen>
                     children: [
                       Expanded(
                         child: OutlinedButton(
-                          onPressed: () => setState(() => captured = null),
+                          onPressed: () {
+                            setState(() => captured = null);
+                            unawaited(syncStream());
+                          },
                           child: const Text('Chụp lại'),
                         ),
                       ),
@@ -356,7 +545,10 @@ class _CameraScreenState extends State<CameraScreen>
                             setState(() {
                               pages.add(captured!);
                               captured = null;
+                              resetGuide();
                             });
+                            pagesChanged();
+                            unawaited(syncStream());
                           },
                           child: const Text('Dùng ảnh này'),
                         ),
@@ -372,7 +564,9 @@ class _CameraScreenState extends State<CameraScreen>
                             IconButton(
                               tooltip: 'Chọn từ thư viện',
                               icon: const Icon(Icons.photo_library_outlined),
-                              onPressed: busy ? null : importPhotos,
+                              onPressed: busy || pages.length >= widget.limit
+                                  ? null
+                                  : importPhotos,
                             ),
                             Flexible(
                               child: Text(
@@ -386,21 +580,23 @@ class _CameraScreenState extends State<CameraScreen>
                       ),
                       IconButton.filled(
                         style: IconButton.styleFrom(
-                          backgroundColor: red,
-                          foregroundColor: Colors.white,
+                          backgroundColor: mint,
+                          foregroundColor: accent,
                           minimumSize: const Size(64, 64),
                         ),
                         tooltip: 'Chụp ảnh',
-                        onPressed: ready && !busy ? capture : null,
+                        onPressed: ready && !busy && pages.length < widget.limit
+                            ? capture
+                            : null,
                         icon: busy
                             ? const SizedBox.square(
                                 dimension: 22,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2,
-                                  color: Colors.white,
+                                  color: accent,
                                 ),
                               )
-                            : const Icon(Icons.camera_alt_outlined, size: 27),
+                            : const Icon(Icons.camera_alt_rounded, size: 28),
                       ),
                       Expanded(
                         child: Align(
@@ -423,4 +619,34 @@ class _CameraScreenState extends State<CameraScreen>
       ),
     ),
   );
+}
+
+class _LiveGuide extends CustomPainter {
+  const _LiveGuide(this.corners, this.stable);
+  final List<Offset> corners;
+  final bool stable;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final poly = corners
+        .map((p) => Offset(p.dx * size.width, p.dy * size.height))
+        .toList();
+    final path = Path()..addPolygon(poly, true);
+    final color = stable ? mint : Colors.white;
+    canvas.drawPath(path, Paint()..color = color.withValues(alpha: .12));
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.5,
+    );
+    for (final point in poly) {
+      canvas.drawCircle(point, 4, Paint()..color = color);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LiveGuide old) =>
+      corners != old.corners || stable != old.stable;
 }

@@ -1,84 +1,329 @@
 import 'package:flutter/material.dart';
 
-const red = Color(0xffe11d2e);
-const ink = Color(0xff171717);
-const muted = Color(0xff62626a);
-const canvas = Color(0xfffcf9f8);
-const mist = Color(0xfff6f3f2);
-const line = Color(0xffeee8e7);
-const blush = Color(0xfffff1f2);
-const green = Color(0xff166534);
+const accent = Color(0xff17483e);
+const mint = Color(0xffbde9d8);
+const accentWash = Color(0xffdff3e9);
+const mintOutline = Color(0xff43796b);
+const ink = Color(0xff192d29);
+const muted = Color(0xff51645f);
+const canvas = Color(0xfff8faf9);
+const mist = Color(0xffe6efec);
+const line = Color(0xffd5e5dd);
+const green = Color(0xff1c674d);
+const danger = Color(0xffa82335);
+const _night = Color(0xff18211f);
+
+const fieldRadius = BorderRadius.all(Radius.circular(12));
+const panelRadius = BorderRadius.all(Radius.circular(18));
+const modalRadius = BorderRadius.all(Radius.circular(24));
+const actionIconSize = 24.0;
 
 ThemeData scanTheme({bool dark = false}) {
-  final base = ColorScheme.fromSeed(
-    seedColor: red,
-    brightness: dark ? Brightness.dark : Brightness.light,
+  final palette =
+      ColorScheme.fromSeed(
+        seedColor: accent,
+        brightness: dark ? Brightness.dark : Brightness.light,
+      ).copyWith(
+        primary: dark ? mint : accent,
+        onPrimary: dark ? accent : Colors.white,
+        primaryContainer: dark ? const Color(0xff2a3c36) : accentWash,
+        onPrimaryContainer: dark ? mint : accent,
+        secondaryContainer: dark ? const Color(0xff2a3c36) : accentWash,
+        onSecondaryContainer: dark ? mint : accent,
+        surface: dark ? const Color(0xff232d2a) : Colors.white,
+        surfaceContainerLowest: dark ? _night : Colors.white,
+        surfaceContainerLow: dark ? const Color(0xff25312d) : canvas,
+        surfaceContainer: dark ? const Color(0xff283530) : canvas,
+        surfaceContainerHigh: dark ? const Color(0xff2f3b37) : mist,
+        surfaceContainerHighest: dark ? const Color(0xff394642) : mist,
+        onSurface: dark ? const Color(0xffedf5f1) : ink,
+        onSurfaceVariant: dark ? const Color(0xffc2d6d0) : muted,
+        outline: dark ? const Color(0xff92aaa1) : mintOutline,
+        outlineVariant: dark ? const Color(0xff44544e) : line,
+        error: dark ? const Color(0xffffb3b7) : danger,
+      );
+  const shape = RoundedRectangleBorder(borderRadius: fieldRadius);
+  final panelShape = RoundedRectangleBorder(
+    borderRadius: panelRadius,
+    side: BorderSide(color: palette.outlineVariant),
   );
-  final palette = base.copyWith(
-    primary: dark ? const Color(0xffff616d) : red,
-    onPrimary: dark ? ink : Colors.white,
-    primaryContainer: blush,
-    onPrimaryContainer: const Color(0xff991b1b),
-    surface: dark ? ink : Colors.white,
-    onSurface: dark ? Colors.white : ink,
-    onSurfaceVariant: dark ? const Color(0xffc9c9cf) : muted,
-    outlineVariant: dark ? const Color(0xff424248) : line,
-  );
-  final corner = BorderRadius.circular(12);
   return ThemeData(
     useMaterial3: true,
     fontFamily: 'Roboto',
     colorScheme: palette,
-    scaffoldBackgroundColor: dark ? ink : canvas,
+    textTheme: const TextTheme(
+      bodyMedium: TextStyle(fontSize: 14, height: 1.45),
+    ),
+    iconTheme: const IconThemeData(size: actionIconSize),
+    scaffoldBackgroundColor: dark ? _night : canvas,
     appBarTheme: AppBarTheme(
-      backgroundColor: palette.surface,
+      backgroundColor: dark ? palette.surface : canvas,
       surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
       centerTitle: false,
       titleTextStyle: TextStyle(
         fontFamily: 'Roboto',
         color: palette.onSurface,
-        fontSize: 19,
-        fontWeight: FontWeight.w700,
+        fontSize: 20,
+        letterSpacing: -.45,
+        fontWeight: FontWeight.w800,
       ),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: dark ? const Color(0xff252527) : mist,
+      fillColor: dark ? palette.surfaceContainerHigh : Colors.white,
       border: OutlineInputBorder(
-        borderRadius: corner,
-        borderSide: BorderSide.none,
+        borderRadius: fieldRadius,
+        borderSide: BorderSide(color: palette.outlineVariant),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: fieldRadius,
+        borderSide: BorderSide(color: palette.outline),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: corner,
+        borderRadius: fieldRadius,
         borderSide: BorderSide(color: palette.primary, width: 1.5),
       ),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
     ),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        minimumSize: const Size(48, 50),
-        shape: RoundedRectangleBorder(borderRadius: corner),
+      style:
+          FilledButton.styleFrom(
+            minimumSize: const Size(48, 52),
+            shape: shape,
+            backgroundColor: mint,
+            foregroundColor: accent,
+            textStyle: const TextStyle(
+              fontFamily: 'Roboto',
+              fontWeight: FontWeight.w700,
+            ),
+          ).copyWith(
+            side: WidgetStateProperty.resolveWith(
+              (states) => BorderSide(
+                color: states.contains(WidgetState.disabled)
+                    ? palette.outlineVariant
+                    : mintOutline,
+              ),
+            ),
+          ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        shape: shape,
+        side: BorderSide(color: palette.outline),
         textStyle: const TextStyle(
           fontFamily: 'Roboto',
           fontWeight: FontWeight.w700,
         ),
       ),
     ),
-    outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        minimumSize: const Size(48, 50),
-        shape: RoundedRectangleBorder(borderRadius: corner),
-        side: BorderSide(color: palette.outlineVariant),
+    bottomSheetTheme: BottomSheetThemeData(
+      showDragHandle: true,
+      dragHandleSize: const Size(36, 4),
+      dragHandleColor: palette.outline,
+      backgroundColor: palette.surface,
+      surfaceTintColor: Colors.transparent,
+      modalBarrierColor: _night.withValues(alpha: .50),
+      clipBehavior: Clip.antiAlias,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
     ),
-    bottomSheetTheme: const BottomSheetThemeData(showDragHandle: true),
-    navigationBarTheme: const NavigationBarThemeData(
-      height: 70,
-      backgroundColor: Colors.white,
-      indicatorColor: blush,
+    dialogTheme: DialogThemeData(
+      backgroundColor: palette.surface,
+      surfaceTintColor: Colors.transparent,
+      barrierColor: _night.withValues(alpha: .50),
+      shape: const RoundedRectangleBorder(borderRadius: modalRadius),
+      titleTextStyle: TextStyle(
+        color: palette.onSurface,
+        fontSize: 21,
+        height: 1.2,
+        fontWeight: FontWeight.w800,
+      ),
+      contentTextStyle: TextStyle(
+        color: palette.onSurfaceVariant,
+        fontSize: 14,
+        height: 1.5,
+      ),
     ),
-    snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+    popupMenuTheme: PopupMenuThemeData(
+      color: palette.surface,
+      surfaceTintColor: Colors.transparent,
+      shape: panelShape,
+      elevation: 6,
+    ),
+    chipTheme: ChipThemeData(
+      shape: shape,
+      side: BorderSide(color: palette.outlineVariant),
+      labelStyle: TextStyle(
+        color: palette.onSurface,
+        fontWeight: FontWeight.w600,
+      ),
+      selectedColor: palette.primaryContainer,
+      backgroundColor: palette.surface,
+    ),
+    dividerTheme: DividerThemeData(color: palette.outlineVariant),
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: _night,
+      contentTextStyle: const TextStyle(color: Colors.white),
+      shape: shape,
+    ),
   );
+}
+
+class WorkspaceBanner extends StatelessWidget {
+  const WorkspaceBanner({
+    super.key,
+    required this.title,
+    required this.detail,
+    required this.icon,
+    this.action,
+  });
+  final String title, detail;
+  final IconData icon;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: modalRadius,
+    child: Stack(
+      children: [
+        const Positioned.fill(child: CustomPaint(painter: _BannerBackdrop())),
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            borderRadius: modalRadius,
+            border: Border.all(color: line),
+          ),
+          child: LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          color: ink,
+                          fontSize: 27,
+                          height: 1.08,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -.7,
+                        ),
+                      ),
+                      const SizedBox(height: 7),
+                      Text(
+                        detail,
+                        style: const TextStyle(color: muted, height: 1.32),
+                      ),
+                      if (action != null) ...[
+                        const SizedBox(height: 13),
+                        action!,
+                      ],
+                    ],
+                  ),
+                ),
+                if (constraints.maxWidth >= 275 &&
+                    MediaQuery.textScalerOf(context).scale(16) <= 23) ...[
+                  const SizedBox(width: 16),
+                  ExcludeSemantics(
+                    child: SizedBox(
+                      width: 84,
+                      height: 78,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Transform.translate(
+                            offset: const Offset(7, -4),
+                            child: Transform.rotate(
+                              angle: .19,
+                              child: Container(
+                                width: 54,
+                                height: 59,
+                                decoration: BoxDecoration(
+                                  color: mint,
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 2,
+                                  ),
+                                  borderRadius: fieldRadius,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Transform.translate(
+                            offset: const Offset(-4, 4),
+                            child: Container(
+                              width: 55,
+                              height: 59,
+                              decoration: BoxDecoration(
+                                color: const Color(0xfff9fffc),
+                                border: Border.all(color: line),
+                                borderRadius: fieldRadius,
+                                boxShadow: const [
+                                  BoxShadow(
+                                    color: Color(0x18356f5b),
+                                    blurRadius: 12,
+                                    offset: Offset(0, 5),
+                                  ),
+                                ],
+                              ),
+                              child: Icon(icon, color: accent, size: 29),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _BannerBackdrop extends CustomPainter {
+  const _BannerBackdrop();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+    canvas.drawRect(
+      bounds,
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xfff8fcfa), accentWash],
+        ).createShader(bounds),
+    );
+    final ribbon = Path()
+      ..moveTo(size.width * .44, size.height)
+      ..cubicTo(
+        size.width * .73,
+        size.height * .45,
+        size.width * .65,
+        size.height * -.28,
+        size.width,
+        size.height * .12,
+      )
+      ..lineTo(size.width, size.height)
+      ..close();
+    canvas.drawPath(ribbon, Paint()..color = const Color(0x66bde9d8));
+    canvas.drawPath(
+      ribbon.shift(const Offset(29, 20)),
+      Paint()..color = const Color(0x52ffffff),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_BannerBackdrop oldDelegate) => false;
 }
 
 Future<void> previewFeature(
@@ -88,8 +333,7 @@ Future<void> previewFeature(
 ) => showDialog<void>(
   context: context,
   builder: (dialog) => AlertDialog(
-    icon: const Icon(Icons.science_outlined, color: red),
-    title: Text(title),
+    title: DialogHeading(title, icon: Icons.info_outline),
     content: Text(detail),
     actions: [
       TextButton(
@@ -132,7 +376,7 @@ class PasswordRules extends StatelessWidget {
           const SizedBox(height: 8),
           LinearProgressIndicator(
             value: score / 4,
-            color: score == 4 ? green : red,
+            color: score == 4 ? green : accent,
           ),
           const SizedBox(height: 10),
           for (var i = 0; i < labels.length; i++)
@@ -178,11 +422,17 @@ Future<bool> confirm(
   required String detail,
   required String accept,
   String cancel = 'Hủy',
+  bool destructive = false,
 }) async =>
     await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(title),
+        scrollable: true,
+        title: DialogHeading(
+          title,
+          icon: destructive ? Icons.delete_outline : Icons.info_outline,
+          destructive: destructive,
+        ),
         content: Text(detail),
         actions: [
           TextButton(
@@ -190,6 +440,13 @@ Future<bool> confirm(
             child: Text(cancel),
           ),
           FilledButton(
+            style: destructive
+                ? FilledButton.styleFrom(
+                    backgroundColor: Theme.of(ctx).colorScheme.error,
+                    foregroundColor: Theme.of(ctx).colorScheme.onError,
+                    side: BorderSide(color: Theme.of(ctx).colorScheme.error),
+                  )
+                : null,
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(accept),
           ),
@@ -198,30 +455,124 @@ Future<bool> confirm(
     ) ??
     false;
 
+class IconBadge extends StatelessWidget {
+  const IconBadge(this.icon, {super.key, this.destructive = false});
+  final IconData icon;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return ExcludeSemantics(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: destructive ? colors.errorContainer : colors.primaryContainer,
+          borderRadius: fieldRadius,
+        ),
+        child: SizedBox.square(
+          dimension: 40,
+          child: Icon(
+            icon,
+            size: actionIconSize,
+            color: destructive
+                ? colors.onErrorContainer
+                : colors.onPrimaryContainer,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class DialogHeading extends StatelessWidget {
+  const DialogHeading(
+    this.title, {
+    super.key,
+    required this.icon,
+    this.destructive = false,
+  });
+  final String title;
+  final IconData icon;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      IconBadge(icon, destructive: destructive),
+      const SizedBox(width: 12),
+      Expanded(child: Text(title)),
+    ],
+  );
+}
+
 class BrandMark extends StatelessWidget {
   const BrandMark({super.key, this.size = 44});
   final double size;
+
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    decoration: BoxDecoration(
-      color: red,
-      borderRadius: BorderRadius.circular(size * .24),
-      boxShadow: [
-        BoxShadow(
-          color: red.withValues(alpha: .18),
-          blurRadius: 12,
-          offset: const Offset(0, 4),
-        ),
-      ],
-    ),
-    child: Icon(
-      Icons.document_scanner_outlined,
-      color: Colors.white,
-      size: size * .56,
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: mint,
+        borderRadius: BorderRadius.circular(size * .25),
+        border: Border.all(color: mintOutline),
+      ),
+      child: ScanGlyph(size: size),
     ),
   );
+}
+
+class ScanGlyph extends StatelessWidget {
+  const ScanGlyph({super.key, this.size = 35});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: const _ScanGlyphPainter());
+}
+
+class _ScanGlyphPainter extends CustomPainter {
+  const _ScanGlyphPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 48, size.height / 48);
+    final stroke = Paint()
+      ..color = accent
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = 2.6;
+    final page = Path()
+      ..moveTo(15.5, 20)
+      ..lineTo(15.5, 14)
+      ..quadraticBezierTo(15.5, 11, 18.5, 11)
+      ..lineTo(26, 11)
+      ..lineTo(33, 18)
+      ..lineTo(33, 20)
+      ..moveTo(33, 28)
+      ..lineTo(33, 34)
+      ..quadraticBezierTo(33, 37, 30, 37)
+      ..lineTo(18.5, 37)
+      ..quadraticBezierTo(15.5, 37, 15.5, 34)
+      ..lineTo(15.5, 28)
+      ..moveTo(26, 11)
+      ..lineTo(26, 18)
+      ..lineTo(33, 18)
+      ..moveTo(21, 31)
+      ..lineTo(27.5, 31);
+    canvas.drawPath(page, stroke);
+    canvas.drawLine(
+      const Offset(9.5, 24),
+      const Offset(38.5, 24),
+      stroke..color = mintOutline,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_ScanGlyphPainter oldDelegate) => false;
 }
 
 class SectionTitle extends StatelessWidget {
@@ -235,9 +586,10 @@ class SectionTitle extends StatelessWidget {
       Text(
         title,
         style: TextStyle(
-          fontSize: 25,
+          fontSize: 24,
+          height: 1.18,
           fontWeight: FontWeight.w800,
-          letterSpacing: -.45,
+          letterSpacing: -.7,
           color: Theme.of(context).colorScheme.onSurface,
         ),
       ),
@@ -260,19 +612,21 @@ class Panel extends StatelessWidget {
     super.key,
     required this.child,
     this.padding = const EdgeInsets.all(16),
-    this.color = Colors.white,
-    this.borderColor = line,
+    this.color,
+    this.borderColor,
   });
   final Widget child;
   final EdgeInsetsGeometry padding;
-  final Color color, borderColor;
+  final Color? color, borderColor;
   @override
   Widget build(BuildContext context) => Container(
     padding: padding,
     decoration: BoxDecoration(
-      color: color,
-      border: Border.all(color: borderColor),
-      borderRadius: BorderRadius.circular(16),
+      color: color ?? Theme.of(context).colorScheme.surface,
+      border: Border.all(
+        color: borderColor ?? Theme.of(context).colorScheme.outlineVariant,
+      ),
+      borderRadius: panelRadius,
     ),
     child: child,
   );
@@ -298,8 +652,8 @@ class StatePanel extends StatelessWidget {
         children: [
           CircleAvatar(
             radius: 30,
-            backgroundColor: blush,
-            child: Icon(icon, color: red, size: 27),
+            backgroundColor: accentWash,
+            child: Icon(icon, color: accent, size: 27),
           ),
           const SizedBox(height: 15),
           Text(
@@ -335,21 +689,18 @@ class InfoStrip extends StatelessWidget {
   final bool error;
   @override
   Widget build(BuildContext context) => Panel(
-    color: error ? blush : mist,
-    borderColor: error ? const Color(0xfffecdd3) : line,
+    color: error ? const Color(0xffffeff0) : mist,
+    borderColor: error ? const Color(0xfff1cbd0) : line,
     padding: const EdgeInsets.all(12),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 19, color: error ? red : muted),
+        Icon(icon, size: 19, color: error ? danger : muted),
         const SizedBox(width: 10),
         Expanded(
           child: Text(
             text,
-            style: TextStyle(
-              color: error ? const Color(0xff991b1b) : muted,
-              height: 1.4,
-            ),
+            style: TextStyle(color: error ? danger : muted, height: 1.4),
           ),
         ),
       ],
@@ -363,11 +714,18 @@ class CommandBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
     color: Theme.of(context).colorScheme.surface,
-    child: SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-        child: child,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        border: Border(
+          top: BorderSide(color: Theme.of(context).colorScheme.outlineVariant),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+          child: child,
+        ),
       ),
     ),
   );

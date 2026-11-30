@@ -158,7 +158,7 @@ class _UploadPreviewState extends State<UploadPreview> {
               ListTile(
                 leading: Icon(
                   state.icon,
-                  color: state == _Upload.saved ? green : red,
+                  color: state == _Upload.saved ? green : accent,
                 ),
                 title: Text(state.label),
                 subtitle: Text(switch (state) {
@@ -264,7 +264,7 @@ class _OcrPreviewState extends State<OcrPreview> {
                       all == value
                           ? Icons.radio_button_checked
                           : Icons.radio_button_unchecked,
-                      color: red,
+                      color: accent,
                     ),
                     title: Text(value ? 'Tất cả các trang' : 'Trang hiện tại'),
                     subtitle: Text(value ? 'Toàn bộ 3 trang' : 'Trang 1 / 3'),
@@ -316,7 +316,7 @@ class _OcrPreviewState extends State<OcrPreview> {
                           : i == (all ? 1 : 0)
                           ? Icons.sync
                           : Icons.hourglass_empty,
-                      color: i == 0 && all ? green : red,
+                      color: i == 0 && all ? green : accent,
                     ),
                     title: Text('Trang ${i + 1}'),
                     subtitle: Text(

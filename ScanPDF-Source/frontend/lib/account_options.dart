@@ -20,8 +20,8 @@ class AccountStorage extends StatelessWidget {
           Row(
             children: [
               const CircleAvatar(
-                backgroundColor: blush,
-                foregroundColor: red,
+                backgroundColor: accentWash,
+                foregroundColor: accent,
                 child: Icon(Icons.folder_copy_outlined),
               ),
               const SizedBox(width: 12),
@@ -84,7 +84,7 @@ class AccountStorage extends StatelessWidget {
           const Divider(height: 24),
           const ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.cloud_outlined, color: red),
+            leading: Icon(Icons.cloud_outlined, color: accent),
             title: Text('Google Drive & Scan Cloud'),
             subtitle: Text('Chưa kết nối · Giao diện mẫu'),
           ),
@@ -96,13 +96,13 @@ class AccountStorage extends StatelessWidget {
             onTap: () => screen<void>(context, const UploadPreview()),
           ),
           if (openCloud == null)
-            FilledButton.tonalIcon(
+            OutlinedButton.icon(
               icon: const Icon(Icons.sync),
               label: const Text('Đồng bộ ngay · Mẫu'),
               onPressed: () => screen<void>(context, const UploadPreview()),
             )
           else
-            FilledButton.tonalIcon(
+            OutlinedButton.icon(
               icon: const Icon(Icons.cloud_outlined),
               label: const Text('Thư viện trực tuyến'),
               onPressed: openCloud,
@@ -123,7 +123,7 @@ class _Stat extends StatelessWidget {
     padding: const EdgeInsets.all(10),
     child: Row(
       children: [
-        Icon(icon, size: 19, color: red),
+        Icon(icon, size: 19, color: accent),
         const SizedBox(width: 8),
         Expanded(
           child: Column(
@@ -170,7 +170,7 @@ class _StorageDetails extends StatelessWidget {
                 child: ListTile(
                   leading: const Icon(
                     Icons.picture_as_pdf_outlined,
-                    color: red,
+                    color: accent,
                   ),
                   title: Text(doc.filename),
                   subtitle: Text('${doc.count} trang'),
@@ -225,7 +225,7 @@ class _ScanDefaultsScreenState extends State<ScanDefaultsScreen> {
         const Panel(
           child: Row(
             children: [
-              Icon(Icons.description_outlined, color: red),
+              Icon(Icons.description_outlined, color: accent),
               SizedBox(width: 12),
               Expanded(child: Text('Khổ A4 • PDF dạng ảnh')),
             ],
@@ -234,14 +234,14 @@ class _ScanDefaultsScreenState extends State<ScanDefaultsScreen> {
         const SizedBox(height: 12),
         for (final option in [false, true]) ...[
           Panel(
-            color: high == option ? blush : Colors.white,
+            color: high == option ? accentWash : Colors.white,
             padding: EdgeInsets.zero,
             child: ListTile(
               leading: Icon(
                 high == option
                     ? Icons.radio_button_checked
                     : Icons.radio_button_unchecked,
-                color: high == option ? red : muted,
+                color: high == option ? accent : muted,
               ),
               title: Text(option ? 'Chất lượng cao' : 'Tiêu chuẩn'),
               subtitle: Text(

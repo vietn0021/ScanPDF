@@ -147,32 +147,12 @@ class _AuthScreenState extends State<AuthScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Row(
-                    children: [
-                      BrandMark(),
-                      SizedBox(width: 10),
-                      Text(
-                        'ScanPDF',
-                        style: TextStyle(
-                          color: red,
-                          fontSize: 19,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 22),
-                  SectionTitle(
-                    create ? 'Bắt đầu với ScanPDF' : 'Chào mừng trở lại',
-                    subtitle:
-                        'Quét giấy tờ, sắp xếp và chia sẻ PDF ngay trên điện thoại.',
-                  ),
-                  const SizedBox(height: 18),
-                  InfoStrip(
-                    icon: Icons.info_outline,
-                    text: widget.online == null
-                        ? 'Chế độ dùng thử lưu dữ liệu trên thiết bị.'
-                        : 'Dùng email để đăng nhập và lưu PDF riêng tư vào tài khoản.',
+                  WorkspaceBanner(
+                    title: create ? 'Bắt đầu với ScanPDF' : 'ScanPDF',
+                    detail: widget.online == null
+                        ? 'Quét và lưu tài liệu ngay trên thiết bị.'
+                        : 'Đăng nhập để mở thư viện PDF riêng tư.',
+                    icon: Icons.document_scanner_outlined,
                   ),
                   if (error != null) ...[
                     const SizedBox(height: 12),
@@ -331,7 +311,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     color: mist,
                     padding: EdgeInsets.zero,
                     child: ListTile(
-                      leading: const Icon(Icons.wifi_off, color: red),
+                      leading: const Icon(Icons.wifi_off, color: accent),
                       title: const Text('Tiếp tục dùng ngoại tuyến'),
                       subtitle: const Text(
                         'Quét và xuất PDF bằng tài khoản mẫu',
@@ -409,7 +389,7 @@ class AccountView extends StatelessWidget {
             const Expanded(
               child: SectionTitle(
                 'Tài khoản',
-                subtitle: 'Trạng thái tài khoản',
+                subtitle: 'Hồ sơ, lưu trữ và cài đặt quét',
               ),
             ),
             IconButton(
@@ -436,8 +416,8 @@ class AccountView extends StatelessWidget {
             children: [
               CircleAvatar(
                 radius: 27,
-                backgroundColor: blush,
-                foregroundColor: red,
+                backgroundColor: accentWash,
+                foregroundColor: accent,
                 foregroundImage: avatar == null
                     ? null
                     : MemoryImage(base64Decode(avatar)),
@@ -467,12 +447,12 @@ class AccountView extends StatelessWidget {
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
-                        color: blush,
+                        color: accentWash,
                         borderRadius: BorderRadius.circular(99),
                       ),
                       child: Text(
                         email == null ? 'Hồ sơ dùng thử' : 'Tài khoản ScanPDF',
-                        style: const TextStyle(color: red, fontSize: 12),
+                        style: const TextStyle(color: accent, fontSize: 12),
                       ),
                     ),
                   ],
@@ -483,17 +463,17 @@ class AccountView extends StatelessWidget {
         ),
         const SizedBox(height: 16),
         Panel(
-          color: blush,
+          color: Colors.white,
           padding: EdgeInsets.zero,
           child: ListTile(
             leading: const CircleAvatar(
-              backgroundColor: red,
-              foregroundColor: Colors.white,
+              backgroundColor: accentWash,
+              foregroundColor: accent,
               child: Icon(Icons.workspace_premium_outlined),
             ),
             title: const Text('Mở khóa ScanPDF Pro'),
-            subtitle: const Text('OCR và lưu trữ mở rộng · Giao diện mẫu'),
-            trailing: const Icon(Icons.arrow_forward, color: red),
+            subtitle: const Text('Gói lưu trữ mở rộng · Giao diện mẫu'),
+            trailing: const Icon(Icons.arrow_forward, color: accent),
             onTap: () => previewFeature(
               context,
               'ScanPDF Pro',
@@ -750,8 +730,8 @@ class _ProfileEditorState extends State<ProfileEditor> {
               Center(
                 child: CircleAvatar(
                   radius: 42,
-                  backgroundColor: blush,
-                  foregroundColor: red,
+                  backgroundColor: accentWash,
+                  foregroundColor: accent,
                   foregroundImage: bytes == null ? null : MemoryImage(bytes),
                   child: const Icon(Icons.person_outline, size: 36),
                 ),

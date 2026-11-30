@@ -42,6 +42,7 @@ class _UploadControlsState extends State<UploadControls> {
     0,
     'PDF lớn hơn 20 MiB nên chưa thể lưu trực tuyến. Hãy xuất lại ở chất lượng tiêu chuẩn hoặc ít trang hơn.',
   );
+  bool get tooLarge => widget.doc.size > ScanApi.maxPdf;
   String get key => 'scanpdf.upload.${widget.owner}.${widget.doc.id}';
   late bool ready = widget.store.prefs.getBool('$key.ready') ?? false;
   bool busy = false;
@@ -55,7 +56,7 @@ class _UploadControlsState extends State<UploadControls> {
       error = null;
     });
     try {
-      if (widget.doc.size > ScanApi.maxPdf) throw _tooLarge;
+      if (tooLarge) throw _tooLarge;
       final prefs = widget.store.prefs;
       final bytes = await widget.store.pdf(widget.owner, widget.doc);
       if (bytes.length > ScanApi.maxPdf) throw _tooLarge;
@@ -86,13 +87,15 @@ class _UploadControlsState extends State<UploadControls> {
   Widget build(BuildContext context) => ListTile(
     leading: Icon(
       ready ? Icons.cloud_done_outlined : Icons.cloud_upload_outlined,
-      color: ready ? green : red,
+      color: ready ? green : accent,
     ),
     title: Text(
       ready
           ? 'Đã lưu trực tuyến'
           : busy
           ? 'Đang tải lên…'
+          : tooLarge
+          ? 'Vượt giới hạn 20 MiB'
           : error != null
           ? 'Thử tải lại'
           : 'Lưu trực tuyến',
@@ -101,6 +104,8 @@ class _UploadControlsState extends State<UploadControls> {
       error ??
           (ready
               ? 'Tệp có trong Thư viện trực tuyến.'
+              : tooLarge
+              ? 'Xuất lại với giới hạn 20 MiB hoặc chọn ít trang hơn.'
               : 'Lưu một bản PDF riêng tư vào tài khoản của bạn.'),
     ),
     trailing: busy
@@ -111,7 +116,7 @@ class _UploadControlsState extends State<UploadControls> {
         : ready
         ? null
         : const Icon(Icons.chevron_right),
-    onTap: ready || busy ? null : upload,
+    onTap: ready || busy || tooLarge ? null : upload,
   );
 }
 
@@ -175,6 +180,7 @@ class _CloudLibraryState extends State<CloudLibrary> {
           title: 'Xóa PDF trực tuyến?',
           detail: 'Xóa ${item['filename']} khỏi thư viện trực tuyến.',
           accept: 'Xóa',
+          destructive: true,
         ) ||
         !active ||
         busy ||
@@ -285,10 +291,12 @@ class _CloudLibraryState extends State<CloudLibrary> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
         children: [
-          const SectionTitle(
-            'PDF của tôi',
-            subtitle: 'Chạm vào tài liệu để tải và mở PDF.',
+          const WorkspaceBanner(
+            title: 'PDF của tôi',
+            detail: 'Chạm vào tài liệu để tải và mở PDF.',
+            icon: Icons.cloud_outlined,
           ),
+          const SizedBox(height: 16),
           if (busy) const LinearProgressIndicator(),
           if (error != null)
             ListTile(
@@ -305,7 +313,7 @@ class _CloudLibraryState extends State<CloudLibrary> {
             ),
           for (final item in items)
             ListTile(
-              leading: const Icon(Icons.picture_as_pdf_outlined, color: red),
+              leading: const Icon(Icons.picture_as_pdf_outlined, color: accent),
               title: Text(item['filename'] as String),
               subtitle: Text(
                 '${item['page_count']} trang • ${fileSize(item['byte_size'] as int)}',

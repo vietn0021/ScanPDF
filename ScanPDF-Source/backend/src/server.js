@@ -11,8 +11,24 @@ if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '12
   throw new Error('SUPABASE_URL phải dùng HTTPS hoặc HTTP cục bộ.');
 }
 if (!/^\d+$/.test(PORT) || Number(PORT) < 1 || Number(PORT) > 65535) throw new Error('PORT không hợp lệ.');
-const app = createApp(supabaseServices({
+const services = supabaseServices({
   url: url.origin, publishableKey: SUPABASE_PUBLISHABLE_KEY,
   secretKey: SUPABASE_SECRET_KEY, emailRedirect: SUPABASE_EMAIL_REDIRECT_URL,
-}));
+});
+const app = createApp(services);
+let cleaning = false;
+async function cleanupExpiredUploads() {
+  if (cleaning) return;
+  cleaning = true;
+  try {
+    const failed = await services.documents.cleanupExpired();
+    if (failed) console.warn('ScanPDF: một số lượt tải hết hạn sẽ được dọn lại.');
+  } catch {
+    console.warn('ScanPDF: chưa thể dọn lượt tải hết hạn.');
+  } finally {
+    cleaning = false;
+  }
+}
+setInterval(cleanupExpiredUploads, 60 * 60 * 1000).unref();
+void cleanupExpiredUploads();
 app.listen(Number(PORT), HOST, () => console.log(`ScanPDF API: http://${HOST}:${PORT}/v1`));

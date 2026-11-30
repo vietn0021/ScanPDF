@@ -1,14 +1,19 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
+
+part 'draft_store.dart';
 
 const fullCorners = [
   ui.Offset(0, 0),
@@ -43,6 +48,15 @@ class ScanPage {
   final double contrast;
   final int turns;
 
+  ScanPage withBytes(Uint8List data) => ScanPage(
+    data,
+    corners: corners,
+    tone: tone,
+    brightness: brightness,
+    contrast: contrast,
+    turns: turns,
+  );
+
   ScanPage copyWith({
     List<ui.Offset>? corners,
     Tone? tone,
@@ -59,7 +73,34 @@ class ScanPage {
   );
 }
 
+Future<Uint8List> smallScanSource(Uint8List bytes) =>
+    compute(_smallScan, bytes);
+
+Uint8List _smallScan(Uint8List bytes) {
+  final image = img.decodeJpg(bytes);
+  if (image == null) throw const FormatException('Ảnh không hợp lệ');
+  if (math.max(image.width, image.height) <= 520) return bytes;
+  final small = image.width >= image.height
+      ? img.copyResize(image, width: 520)
+      : img.copyResize(image, height: 520);
+  return img.encodeJpg(small, quality: 87);
+}
+
 Future<Uint8List> normalizePhoto(Uint8List bytes) => compute(_normalize, bytes);
+
+Future<Uint8List> normalizeSharedPhoto(Uint8List bytes) =>
+    compute(_normalizeShared, bytes);
+Uint8List _normalizeShared(Uint8List bytes) {
+  final info = img.findDecoderForData(bytes)?.startDecode(bytes);
+  if (info == null ||
+      info.width < 1 ||
+      info.height < 1 ||
+      info.width * info.height > 40000000) {
+    throw const FormatException('Ảnh không hợp lệ hoặc vượt 40 megapixel.');
+  }
+  return _normalize(bytes);
+}
+
 Uint8List _normalize(Uint8List bytes) {
   var source = img.decodeImage(bytes);
   if (source == null) throw const FormatException('Ảnh không hợp lệ');
@@ -85,17 +126,45 @@ Future<List<ui.Offset>?> detectPaper(Uint8List bytes) =>
 List<ui.Offset>? _detect(Uint8List bytes) {
   final original = img.decodeJpg(bytes);
   if (original == null) return null;
-  final small = img.copyResize(original, width: math.min(160, original.width));
+  return _paperCorners(
+    img.copyResize(original, width: math.min(160, original.width)),
+  );
+}
+
+Future<List<ui.Offset>?> detectPaperFrame(
+  Uint8List pixels,
+  int width,
+  int height,
+) => compute(_detectLuma, (pixels: pixels, width: width, height: height));
+
+List<ui.Offset>? _detectLuma(
+  ({Uint8List pixels, int width, int height}) input,
+) => _paperCorners(
+  img.Image.fromBytes(
+    width: input.width,
+    height: input.height,
+    bytes: input.pixels.buffer,
+    bytesOffset: input.pixels.offsetInBytes,
+    numChannels: 1,
+  ),
+);
+
+List<ui.Offset>? _paperCorners(img.Image small) {
   final w = small.width, h = small.height;
   if (w < 16 || h < 16) return null;
+  num luma(int x, int y) {
+    final pixel = small.getPixel(x, y);
+    return small.numChannels == 1 ? pixel.r : pixel.luminance;
+  }
+
   final edge = <num>[];
   for (var i = 0; i < w; i += 4) {
-    edge.add(small.getPixel(i, 0).luminance);
-    edge.add(small.getPixel(i, h - 1).luminance);
+    edge.add(luma(i, 0));
+    edge.add(luma(i, h - 1));
   }
   for (var i = 0; i < h; i += 4) {
-    edge.add(small.getPixel(0, i).luminance);
-    edge.add(small.getPixel(w - 1, i).luminance);
+    edge.add(luma(0, i));
+    edge.add(luma(w - 1, i));
   }
   edge.sort();
   final threshold = math.max(157, edge[(edge.length * .75).floor()] + 25);
@@ -103,11 +172,11 @@ List<ui.Offset>? _detect(Uint8List bytes) {
   final candidates = <ui.Offset>[];
   for (var y = 2; y < h - 2; y++) {
     for (var x = 2; x < w - 2; x++) {
-      if (small.getPixel(x, y).luminance > threshold &&
-          small.getPixel(x - 2, y).luminance > threshold &&
-          small.getPixel(x + 2, y).luminance > threshold &&
-          small.getPixel(x, y - 2).luminance > threshold &&
-          small.getPixel(x, y + 2).luminance > threshold) {
+      if (luma(x, y) > threshold &&
+          luma(x - 2, y) > threshold &&
+          luma(x + 2, y) > threshold &&
+          luma(x, y - 2) > threshold &&
+          luma(x, y + 2) > threshold) {
         candidates.add(ui.Offset(x / (w - 1), y / (h - 1)));
       }
     }
@@ -223,38 +292,95 @@ enum PdfPaper {
   final String label, detail;
 }
 
+typedef OcrLine = ({String text, ui.Rect bounds});
+
+double pdfPageMargin(PdfPaper paper) => paper == PdfPaper.original ? 0 : 18;
+
+PdfPageFormat pdfPageFormat(PdfPaper paper, int width, int height) {
+  if (paper == PdfPaper.a4) return PdfPageFormat.a4;
+  if (paper == PdfPaper.letter) return PdfPageFormat.letter;
+  final scale = PdfPageFormat.a4.height / math.max(width, height);
+  return PdfPageFormat(width * scale, height * scale);
+}
+
+typedef _PdfInput = ({
+  List<Uint8List> pages,
+  PdfPaper paper,
+  Set<int> fullBleed,
+  Map<int, List<OcrLine>> text,
+  ByteData? font,
+});
+
 Future<Uint8List> makePdf(
   List<Uint8List> pages, {
   PdfPaper paper = PdfPaper.a4,
-}) => compute(_pdf, (pages: pages, paper: paper));
-Future<Uint8List> _pdf(({List<Uint8List> pages, PdfPaper paper}) input) {
-  final pages = input.pages;
-  if (pages.isEmpty) throw const FormatException('Tài liệu không có trang');
+  Set<int> fullBleed = const {},
+  Map<int, List<OcrLine>> text = const {},
+  ByteData? font,
+}) => compute(_pdf, (
+  pages: pages,
+  paper: paper,
+  fullBleed: fullBleed,
+  text: text,
+  font: font,
+));
+
+Future<Uint8List> _pdf(_PdfInput input) {
+  if (input.pages.isEmpty) {
+    throw const FormatException('Tài liệu không có trang');
+  }
   final document = pw.Document(creator: 'ScanPDF');
-  for (final bytes in pages) {
+  final font = input.font == null ? null : pw.Font.ttf(input.font!);
+  for (final (i, bytes) in input.pages.indexed) {
     final picture = pw.MemoryImage(bytes);
-    final format = switch (input.paper) {
-      PdfPaper.a4 => PdfPageFormat.a4,
-      PdfPaper.letter => PdfPageFormat.letter,
-      PdfPaper.original => _originalFormat(bytes),
-    };
+    final imageWidth = picture.width!;
+    final imageHeight = picture.height!;
+    final format = pdfPageFormat(input.paper, imageWidth, imageHeight);
+    final margin = input.fullBleed.contains(i)
+        ? 0.0
+        : pdfPageMargin(input.paper);
+    final lines = input.text[i];
     document.addPage(
       pw.Page(
         pageFormat: format,
-        margin: pw.EdgeInsets.all(input.paper == PdfPaper.original ? 0 : 18),
-        build: (_) =>
-            pw.Center(child: pw.Image(picture, fit: pw.BoxFit.contain)),
+        margin: pw.EdgeInsets.all(margin),
+        build: (context) {
+          final image = pw.Center(
+            child: pw.Image(picture, fit: pw.BoxFit.contain),
+          );
+          if (font == null || lines == null || lines.isEmpty) return image;
+          final width = format.width - margin * 2;
+          final height = format.height - margin * 2;
+          final fit = math.min(width / imageWidth, height / imageHeight);
+          final w = imageWidth * fit;
+          final h = imageHeight * fit;
+          final left = (width - w) / 2;
+          final top = (height - h) / 2;
+          final pdfFont = font.getFont(context);
+          return pw.CustomPaint(
+            child: image,
+            foregroundPainter: (canvas, _) {
+              for (final line in lines) {
+                final box = line.bounds;
+                final size = math.max(1.0, box.height * h);
+                final measure = pdfFont.stringMetrics(line.text).width * size;
+                canvas.drawString(
+                  pdfFont,
+                  size,
+                  line.text,
+                  left + box.left * w,
+                  height - top - box.bottom * h,
+                  scale: measure > 0 ? box.width * w / measure : 1,
+                  mode: PdfTextRenderingMode.invisible,
+                );
+              }
+            },
+          );
+        },
       ),
     );
   }
   return document.save();
-}
-
-PdfPageFormat _originalFormat(Uint8List bytes) {
-  final image = img.decodeJpg(bytes);
-  if (image == null) throw const FormatException('Ảnh PDF không hợp lệ');
-  final scale = PdfPageFormat.a4.height / math.max(image.width, image.height);
-  return PdfPageFormat(image.width * scale, image.height * scale);
 }
 
 class SavedScan {
@@ -265,11 +391,14 @@ class SavedScan {
     required this.count,
     required this.size,
     this.paper = PdfPaper.a4,
+    this.searchable = false,
+    this.imported = false,
   });
   final String id, name;
   final DateTime created;
   final int count, size;
   final PdfPaper paper;
+  final bool searchable, imported;
   String get filename => '$name.pdf';
   SavedScan rename(String value) => SavedScan(
     id: id,
@@ -278,6 +407,8 @@ class SavedScan {
     count: count,
     size: size,
     paper: paper,
+    searchable: searchable,
+    imported: imported,
   );
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -286,6 +417,8 @@ class SavedScan {
     'count': count,
     'size': size,
     'paper': paper.name,
+    if (searchable) 'searchable': true,
+    if (imported) 'imported': true,
   };
   factory SavedScan.fromJson(Map<String, dynamic> j) => SavedScan(
     id: j['id'],
@@ -293,6 +426,8 @@ class SavedScan {
     created: DateTime.parse(j['date']),
     count: j['count'],
     size: j['size'],
+    searchable: j['searchable'] == true,
+    imported: j['imported'] == true,
     paper: PdfPaper.values.firstWhere(
       (paper) => paper.name == j['paper'],
       orElse: () => PdfPaper.a4,
@@ -303,6 +438,7 @@ class SavedScan {
 class ScanStore {
   ScanStore(this.prefs, {this.inMemory = false});
   final SharedPreferences prefs;
+  late final drafts = ScanDraftStore(this);
   final bool inMemory;
   final Map<String, Uint8List> _memory = {};
   final Map<String, List<SavedScan>> _memoryIndex = {};
@@ -389,8 +525,14 @@ class ScanStore {
 
   String _key(String owner, SavedScan doc, String name) =>
       'scanpdf-${base64Url.encode(utf8.encode(owner))}-${doc.id}-$name';
+  Future<String> documentDirectory() async =>
+      (await getApplicationDocumentsDirectory()).path;
+
   Future<File> _file(String key) async =>
-      File('${(await getApplicationDocumentsDirectory()).path}/$key');
+      File('${await documentDirectory()}/$key');
+
+  Future<File> pdfFile(String owner, SavedScan doc) =>
+      _file(_key(owner, doc, 'document.pdf'));
   Future<void> _write(String key, Uint8List bytes) async {
     if (inMemory) {
       _memory[key] = bytes;
@@ -438,15 +580,20 @@ class ScanStore {
     List<Uint8List> pages,
     Uint8List pdf, {
     PdfPaper paper = PdfPaper.a4,
+    bool searchable = false,
+    bool imported = false,
+    int? pageCount,
   }) async {
     final now = DateTime.now();
     final doc = SavedScan(
-      id: '${now.microsecondsSinceEpoch}',
+      id: const Uuid().v4(),
       name: name,
       created: now,
-      count: pages.length,
+      count: pageCount ?? pages.length,
       size: pdf.length,
       paper: paper,
+      searchable: searchable,
+      imported: imported,
     );
     final keys = [
       _key(owner, doc, 'document.pdf'),
@@ -479,7 +626,7 @@ class ScanStore {
   }
 
   Future<void> delete(String owner, SavedScan doc) async {
-    for (var i = 0; i < doc.count; i++) {
+    for (var i = 0; i < (doc.imported ? 1 : doc.count); i++) {
       await _remove(_key(owner, doc, 'page-$i.jpg'));
     }
     await _remove(_key(owner, doc, 'document.pdf'));

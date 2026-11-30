@@ -1,22 +1,43 @@
 package vn.scanpdf.scanpdf
 
+import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import android.os.Bundle
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.util.PathUtils
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.math.max
 
 class MainActivity : FlutterActivity() {
+    private companion object {
+        const val SAVE_PDF = 6428
+        val storedPdf = Regex("scanpdf-[A-Za-z0-9_=-]+-[a-fA-F0-9-]+-document\\.pdf")
+    }
+    private var pendingSave: Pair<File, MethodChannel.Result>? = null
+    private var ocr: ScanOcr? = null
+    private var inbox: ShareInbox? = null
     private val renderer = Executors.newSingleThreadExecutor()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        ocr = ScanOcr(flutterEngine.dartExecutor.binaryMessenger)
+        inbox = ShareInbox(this, flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.scanpdf/storage")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "saveCopy") {
+                    result.notImplemented()
+                } else {
+                    saveCopy(call.argument("path"), call.argument("filename"), result)
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.scanpdf/pdf")
             .setMethodCallHandler { call, result ->
                 if (call.method != "render") {
@@ -43,7 +64,73 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) inbox?.receive(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        inbox?.receive(intent)
+    }
+
+    private fun saveCopy(path: String?, filename: String?, result: MethodChannel.Result) {
+        if (pendingSave != null) {
+            result.error("SAVE_IN_PROGRESS", null, null)
+            return
+        }
+        try {
+            require(path != null && filename != null && filename.length <= 104)
+            require(filename.endsWith(".pdf") && filename.none {
+                it.isISOControl() || it == '/' || it == '\\'
+            })
+            val file = File(path).canonicalFile
+            val root = File(PathUtils.getDataDirectory(this)).canonicalFile
+            require(file.parentFile == root && storedPdf.matches(file.name) && file.isFile)
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_TITLE, filename)
+                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            }
+            pendingSave = file to result
+            startActivityForResult(intent, SAVE_PDF)
+        } catch (_: Exception) {
+            pendingSave = null
+            result.error("SAVE_FAILED", null, null)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SAVE_PDF) return
+        val (file, reply) = pendingSave ?: return
+        pendingSave = null
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            reply.success(false)
+            return
+        }
+        renderer.execute {
+            try {
+                require(uri.scheme == "content")
+                file.inputStream().use { source ->
+                    checkNotNull(contentResolver.openOutputStream(uri, "wt")).use { target ->
+                        source.copyTo(target)
+                    }
+                }
+                runOnUiThread { reply.success(true) }
+            } catch (_: Exception) {
+                runOnUiThread { reply.error("SAVE_FAILED", null, null) }
+            }
+        }
+    }
+
     override fun onDestroy() {
+        pendingSave?.second?.success(false)
+        pendingSave = null
+        inbox?.close()
+        ocr?.close()
         renderer.shutdown()
         super.onDestroy()
     }

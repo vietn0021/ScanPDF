@@ -21,6 +21,8 @@ dependencies:
   http_parser: ^4.1.2
   crypto: ^3.0.7
   uuid: ^4.6.0
+  pdfrx_engine: 0.3.9
+  file_selector: 1.0.3
 dev_dependencies:
   flutter_test:
     sdk: flutter
