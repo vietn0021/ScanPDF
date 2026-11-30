@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:scanpdf/account.dart';
 import 'package:scanpdf/online/api_client.dart';
 import 'package:scanpdf/online/documents.dart';
 import 'package:scanpdf/online/session_store.dart';
@@ -35,6 +36,66 @@ void main() {
   setUp(() {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
+  });
+
+  testWidgets('online registration signs in the new account directly', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(430, 930);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final requests = <String>[];
+    const email = 'new@example.org';
+    const password = 'ScanPdf123!';
+    final session = OnlineSession(
+      ScanApi(
+        base,
+        client: MockClient((request) async {
+          requests.add(request.url.path);
+          expect(jsonDecode(request.body), {
+            'email': email,
+            'password': password,
+          });
+          return request.url.path.endsWith('/register')
+              ? http.Response('{}', 202)
+              : tokens(a, 'access');
+        }),
+      ),
+    );
+    var signedIn = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AuthScreen(
+          online: session,
+          onOnlineLogin: () => signedIn = true,
+          onSignIn: (_, {required remember, name}) async =>
+              fail('Online registration used the local account flow'),
+        ),
+      ),
+    );
+    final create = find.text('Tạo tài khoản');
+    await tester.ensureVisible(create);
+    await tester.tap(create);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, 'Email'), email);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Mật khẩu'),
+      password,
+    );
+    final repeat = find.widgetWithText(TextFormField, 'Xác nhận mật khẩu');
+    await tester.ensureVisible(repeat);
+    await tester.enterText(repeat, password);
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    final submit = find.text('Đăng ký');
+    await tester.ensureVisible(submit);
+    await tester.pumpAndSettle();
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+    expect(requests, ['/v1/auth/register', '/v1/auth/login']);
+    expect(session.owner, 'auth:$a');
+    expect(signedIn, isTrue);
   });
 
   test('changes password through the authenticated API', () async {

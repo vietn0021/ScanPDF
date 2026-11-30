@@ -59,12 +59,8 @@ class _AuthScreenState extends State<AuthScreen> {
 
   Future<void> login({bool demo = false}) async {
     if (busy || (!demo && !form.currentState!.validate())) return;
-    if (create && !demo && !readGuide) {
-      setState(
-        () => error = widget.online == null
-            ? 'Đánh dấu đã đọc hướng dẫn trước khi đăng ký.'
-            : 'Đánh dấu xác nhận bạn sẽ kiểm tra email sau khi đăng ký.',
-      );
+    if (create && !demo && widget.online == null && !readGuide) {
+      setState(() => error = 'Đánh dấu đã đọc hướng dẫn trước khi đăng ký.');
       return;
     }
     setState(() {
@@ -77,21 +73,14 @@ class _AuthScreenState extends State<AuthScreen> {
         if (create) {
           await widget.online!.register(address, password.text);
           if (!mounted) return;
-          password.clear();
           repeat.clear();
-          setState(() => create = false);
-          notice(
-            context,
-            'Kiểm tra email để xác nhận tài khoản trước khi đăng nhập.',
-          );
-        } else {
-          await widget.online!.login(
-            address,
-            password.text,
-            remember: remember,
-          );
-          widget.onOnlineLogin?.call();
+          setState(() {
+            create = false;
+            show = false;
+          });
         }
+        await widget.online!.login(address, password.text, remember: remember);
+        if (mounted) widget.onOnlineLogin?.call();
         return;
       }
       await widget.onSignIn(
@@ -152,6 +141,8 @@ class _AuthScreenState extends State<AuthScreen> {
                     title: create ? 'Bắt đầu với ScanPDF' : 'ScanPDF',
                     detail: widget.online == null
                         ? 'Quét và lưu tài liệu ngay trên thiết bị.'
+                        : create
+                        ? 'Tạo tài khoản để lưu PDF vào thư viện riêng tư.'
                         : 'Đăng nhập để mở thư viện PDF riêng tư.',
                     icon: Icons.document_scanner_outlined,
                   ),
@@ -242,20 +233,17 @@ class _AuthScreenState extends State<AuthScreen> {
                       validator: (v) =>
                           v == password.text ? null : 'Mật khẩu không khớp',
                     ),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      controlAffinity: ListTileControlAffinity.leading,
-                      title: Text(
-                        widget.online == null
-                            ? 'Tôi đã đọc hướng dẫn bản dùng thử'
-                            : 'Tôi sẽ xác nhận địa chỉ email sau khi đăng ký',
+                    if (widget.online == null)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: const Text('Tôi đã đọc hướng dẫn bản dùng thử'),
+                        value: readGuide,
+                        onChanged: busy
+                            ? null
+                            : (value) =>
+                                  setState(() => readGuide = value ?? false),
                       ),
-                      value: readGuide,
-                      onChanged: busy
-                          ? null
-                          : (value) =>
-                                setState(() => readGuide = value ?? false),
-                    ),
                   ] else ...[
                     Align(
                       alignment: Alignment.centerRight,
@@ -302,6 +290,21 @@ class _AuthScreenState extends State<AuthScreen> {
                                 : 'Đăng nhập'),
                     ),
                   ),
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () => setState(() {
+                            create = !create;
+                            error = null;
+                          }),
+                    child: Text(
+                      create
+                          ? 'Quay lại đăng nhập'
+                          : widget.online == null
+                          ? 'Tạo tài khoản mẫu'
+                          : 'Tạo tài khoản',
+                    ),
+                  ),
                   const SizedBox(height: 8),
                   OutlinedButton(
                     onPressed: busy ? null : () => login(demo: true),
@@ -339,21 +342,6 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                       ],
                     ],
-                  ),
-                  TextButton(
-                    onPressed: busy
-                        ? null
-                        : () => setState(() {
-                            create = !create;
-                            error = null;
-                          }),
-                    child: Text(
-                      create
-                          ? 'Quay lại đăng nhập'
-                          : widget.online == null
-                          ? 'Tạo tài khoản mẫu'
-                          : 'Tạo tài khoản',
-                    ),
                   ),
                 ],
               ),
