@@ -17,6 +17,7 @@ import 'pdf_canvas.dart';
 import 'pdf_export.dart';
 import 'pdf_preview.dart';
 import 'scan_data.dart';
+import 'text_export.dart';
 
 enum ScanSource { camera, gallery, sample }
 
@@ -299,6 +300,18 @@ class _PagesScreenState extends State<PagesScreen> {
     }
   }
 
+  Future<void> exportText() async {
+    final session = accountSession(context, widget.owner);
+    if (session == null) {
+      notice(context, 'Đăng nhập và kết nối mạng để nhận dạng chữ.');
+      return;
+    }
+    await screen<void>(
+      context,
+      TextExportScreen(pages: List.of(pages), session: session),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => PopScope(
     canPop: saved || !loading,
@@ -528,17 +541,32 @@ class _PagesScreenState extends State<PagesScreen> {
         ],
       ),
       bottomNavigationBar: CommandBar(
-        child: FilledButton.icon(
-          onPressed:
-              pages.isEmpty || loading || (widget.card && pages.length != 2)
-              ? null
-              : export,
-          icon: const Icon(Icons.picture_as_pdf_outlined),
-          label: Text(
-            widget.returnPages
-                ? 'Chèn ${pages.length} trang'
-                : 'Xuất PDF (${pages.length} trang)',
-          ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (ocrAvailable &&
+                !widget.card &&
+                !widget.returnPages &&
+                pages.isNotEmpty)
+              TextButton.icon(
+                onPressed: loading ? null : exportText,
+                icon: const Icon(Icons.text_fields),
+                label: const Text('Xuất văn bản từ ảnh'),
+              ),
+            FilledButton.icon(
+              onPressed:
+                  pages.isEmpty || loading || (widget.card && pages.length != 2)
+                  ? null
+                  : export,
+              icon: const Icon(Icons.picture_as_pdf_outlined),
+              label: Text(
+                widget.returnPages
+                    ? 'Chèn ${pages.length} trang'
+                    : 'Xuất PDF (${pages.length} trang)',
+              ),
+            ),
+          ],
         ),
       ),
     ),

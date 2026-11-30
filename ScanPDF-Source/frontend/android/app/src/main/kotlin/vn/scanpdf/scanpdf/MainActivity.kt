@@ -30,10 +30,12 @@ class MainActivity : FlutterActivity() {
         inbox = ShareInbox(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.scanpdf/storage")
             .setMethodCallHandler { call, result ->
-                if (call.method != "saveCopy") {
-                    result.notImplemented()
-                } else {
-                    saveCopy(call.argument("path"), call.argument("filename"), result)
+                when (call.method) {
+                    "saveCopy", "saveTextDocument" -> saveCopy(
+                        call.argument("path"), call.argument("filename"),
+                        call.method == "saveTextDocument", result
+                    )
+                    else -> result.notImplemented()
                 }
             }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.scanpdf/pdf")
@@ -72,22 +74,35 @@ class MainActivity : FlutterActivity() {
         inbox?.receive(intent)
     }
 
-    private fun saveCopy(path: String?, filename: String?, result: MethodChannel.Result) {
+    private fun saveCopy(path: String?, filename: String?, textExport: Boolean, result: MethodChannel.Result) {
         if (pendingSave != null) {
             result.error("SAVE_IN_PROGRESS", null, null)
             return
         }
         try {
             require(path != null && filename != null && filename.length <= 104)
-            require(filename.endsWith(".pdf") && filename.none {
+            require(filename.none {
                 it.isISOControl() || it == '/' || it == '\\'
             })
             val file = File(path).canonicalFile
-            val root = File(PathUtils.getDataDirectory(this)).canonicalFile
-            require(file.parentFile == root && storedPdf.matches(file.name) && file.isFile)
+            require(file.isFile)
+            val mime = if (textExport) {
+                val folder = file.parentFile ?: error("Missing export directory")
+                require(folder.parentFile == cacheDir.canonicalFile && folder.name.startsWith("scanpdf-text-"))
+                when {
+                    file.name == "document.docx" && filename.endsWith(".docx") ->
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    file.name == "document.pdf" && filename.endsWith(".pdf") -> "application/pdf"
+                    else -> error("Unsupported document type")
+                }
+            } else {
+                val root = File(PathUtils.getDataDirectory(this)).canonicalFile
+                require(filename.endsWith(".pdf") && file.parentFile == root && storedPdf.matches(file.name))
+                "application/pdf"
+            }
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = "application/pdf"
+                type = mime
                 putExtra(Intent.EXTRA_TITLE, filename)
                 putExtra(Intent.EXTRA_LOCAL_ONLY, true)
             }
