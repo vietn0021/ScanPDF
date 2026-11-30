@@ -1,0 +1,27 @@
+name: Build ScanPDF OCR image
+
+on:
+  push:
+    branches: [codex/azure-ocr-build]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build Linux OCR worker
+        run: docker build --platform linux/amd64 --target ocr_worker --tag scanpdf-ocr:build ScanPDF-Source/backend
+      - name: Save image for import into the Azure registry
+        run: docker save scanpdf-ocr:build | gzip -1 > "$RUNNER_TEMP/scanpdf-ocr.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: scanpdf-ocr-image
+          path: ${{ runner.temp }}/scanpdf-ocr.tar.gz
+          compression-level: 0
+          retention-days: 1
