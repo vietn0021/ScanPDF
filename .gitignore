@@ -19,6 +19,7 @@
 *.apk
 *.aab
 **/node_modules/
+**/__pycache__/
 **/.dart_tool/
 **/build/
 **/.gradle/
