@@ -25,3 +25,33 @@ jobs:
           path: ${{ runner.temp }}/scanpdf-ocr.tar.gz
           compression-level: 0
           retention-days: 1
+  publish:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: scanpdf-ocr-image
+          path: ${{ runner.temp }}
+          run-id: 46401942999
+          github-token: ${{ github.token }}
+      - uses: azure/login@8216e11d8cd9b42fe925c852af8e76311ff067ac
+        with:
+          client-id: ${{ secrets.SCANPDF_OCR_BUILD_CLIENT }}
+          tenant-id: ${{ secrets.SCANPDF_OCR_BUILD_TENANT }}
+          subscription-id: ${{ secrets.SCANPDF_OCR_BUILD_SUBSCRIPTION }}
+      - name: Push into the private Azure registry
+        env:
+          REGISTRY: ${{ secrets.SCANPDF_OCR_BUILD_REGISTRY }}
+        run: |
+          token=$(az acr login --name "$REGISTRY" --expose-token --query accessToken -o tsv)
+          echo "::add-mask::$token"
+          printf '%s' "$token" | docker login "$REGISTRY.azurecr.io" --username 00000000-0000-0000-0000-000000000000 --password-stdin
+          docker load --input "$RUNNER_TEMP/scanpdf-ocr.tar.gz"
+          image="$REGISTRY.azurecr.io/scanpdf/ocr:1.0.4-azure"
+          docker tag scanpdf-ocr:build "$image"
+          docker push "$image"
