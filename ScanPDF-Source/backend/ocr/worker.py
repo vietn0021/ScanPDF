@@ -1,7 +1,9 @@
 import hashlib
+import hmac
 import io
 import json
 import os
+import re
 import sys
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,13 +95,26 @@ class OcrHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self.respond(200, {"status": "ok"})
+            if self.authorized():
+                self.respond(200, {"status": "ok"})
         else:
             self.respond(404, {})
+
+    def authorized(self):
+        token = self.server.token
+        if not token or hmac.compare_digest(
+            self.headers.get("Authorization", "").encode("latin-1"),
+            f"Bearer {token}".encode("ascii"),
+        ):
+            return True
+        self.respond(401, {})
+        return False
 
     def do_POST(self):
         if self.path != "/recognize":
             self.respond(404, {})
+            return
+        if not self.authorized():
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -137,8 +152,13 @@ if __name__ == "__main__":
             urlretrieve(f"https://huggingface.co/{MODEL}/resolve/{REVISION}/{artifact}", MODEL_DIR / artifact)
         create_pipeline()
     else:
+        host = os.environ.get("OCR_WORKER_HOST", "127.0.0.1")
+        token = os.environ.get("OCR_WORKER_TOKEN", "")
+        if (token or host != "127.0.0.1") and not re.fullmatch(r"[a-f0-9]{64}", token):
+            raise ValueError("OCR_WORKER_TOKEN must contain 64 hex characters")
         pipeline = create_pipeline()
-        with ThreadingHTTPServer(("127.0.0.1", 18081), OcrHandler) as server:
+        with ThreadingHTTPServer((host, 18081), OcrHandler) as server:
+            server.token = token
             server.pipeline = pipeline
             server.inference_lock = Lock()
             print("ScanPDF OCR ready (configuration D)", file=sys.stderr)

@@ -67,18 +67,21 @@ Khi triển khai, thêm `https://<service>.onrender.com/auth/confirmed` vào **A
 
 Người dùng đã đăng nhập có thể đổi mật khẩu từ mục **Tài khoản**. API gửi mật khẩu hiện tại và mật khẩu mới qua kết nối HTTPS tới Supabase Auth. Nếu Supabase yêu cầu xác thực lại do phiên đã cũ, đăng xuất và đăng nhập lại trước khi đổi.
 
-## Triển khai Render
+## Triển khai Render và Azure
 
-Triển khai Web Service từ Dockerfile để chạy Express và PaddleOCR trên cùng dịch vụ. Model được tải khi build image.
+Chạy Express trên Render Free và chạy PaddleOCR D trên Azure Container Apps. Dùng Dockerfile trong `backend` với đích build `ocr_worker` và kiến trúc `linux/amd64`. Các trọng số được tải khi build image. Worker lắng nghe ở cổng `18081`, dùng HTTPS qua ingress của Azure và yêu cầu `OCR_WORKER_TOKEN`. Tạo khóa ngẫu nhiên 32 byte dưới dạng 64 ký tự hex, lưu cùng giá trị trong secret của Azure và biến môi trường của Render. Giữ khóa trong cấu hình máy chủ.
+
+Trên Azure, dùng workload profile Consumption, 2 vCPU, 4 GiB RAM, tối thiểu 0 và tối đa 1 replica. Đặt ingress External trỏ vào cổng `18081`. Cấu hình app startup probe theo TCP tại cùng cổng nếu dùng probe riêng. Worker bắt đầu nhận kết nối sau khi nạp xong model.
 
 | Thiết lập | Giá trị |
 | --- | --- |
 | Root Directory | `ScanPDF-Source/backend` |
-| Runtime | Docker |
-| Dockerfile Path | `./Dockerfile` trong Root Directory |
-| Health Check Path | `/health/ocr` |
-| Compute | 2 CPU, 4 GB RAM |
-| Biến runtime | `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY` |
+| Runtime | Node, `npm ci` khi build, `node src/server.js` khi khởi động |
+| Health Check Path | `/health` |
+| Compute | Free |
+| Biến runtime | `HOST=0.0.0.0`, `TRUST_PROXY=1`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`, `OCR_WORKER_URL`, `OCR_WORKER_TOKEN` |
+
+Đặt `OCR_WORKER_URL` thành origin HTTPS của Azure Container App. Dùng `/health/ocr` khi kiểm tra triển khai. Endpoint này gọi worker và có thể kích hoạt một replica mới.
 
 Áp dụng migration cho đúng dự án Supabase trước khi mở API. Có thể chạy `npm.cmd run setup` từ backend trên máy phát triển với chuỗi kết nối DB đã cấu hình. Giữ `SUPABASE_DB_URL` ở môi trường chạy migration. Render cấp `PORT` và URL HTTPS của dịch vụ. [Render Web Services](https://render.com/docs/web-services) · [Cấu hình secret trên Render](https://render.com/docs/configure-environment-variables)
 

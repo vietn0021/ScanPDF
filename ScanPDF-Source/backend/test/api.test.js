@@ -6,6 +6,32 @@ import {test} from 'node:test';
 import {PDFDocument} from 'pdf-lib';
 import {createApp, MAX_PDF} from '../src/app.js';
 import {ApiError, missing, unauthorized, unavailable} from '../src/errors.js';
+import {startOcr} from '../src/ocr.js';
+
+test('remote OCR sends its own credential only to the HTTPS worker', async t => {
+  const workerToken = 'a'.repeat(64);
+  const workerUrl = 'https://worker.example';
+  const image = Buffer.from([255, 216, 255]);
+  assert.throws(() => startOcr({workerUrl, workerToken: 'short'}), /OCR_WORKER_TOKEN/);
+  assert.throws(() => startOcr({workerUrl: 'http://worker.example', workerToken}), /HTTPS/);
+  assert.throws(() => startOcr({workerUrl: `${workerUrl}/path`, workerToken}), /HTTPS/);
+  const worker = startOcr({workerUrl, workerToken});
+  const lines = [['Tiếng Việt', 0.1, 0.2, 0.3, 0.4]];
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push([url, options]);
+    if (url.endsWith('/health')) return Response.json({status: 'ok'});
+    return Response.json({lines});
+  });
+  assert.equal(await worker.ready(), true);
+  assert.deepEqual(await worker.recognize(image), lines);
+  assert.deepEqual(requests.map(([url]) => url), [`${workerUrl}/health`, `${workerUrl}/recognize`]);
+  for (const [, options] of requests) {
+    assert.equal(options.headers.Authorization, `Bearer ${workerToken}`);
+    assert.equal(options.redirect, 'error');
+  }
+  assert.equal(requests[1][1].body, image);
+});
 
 async function fixture(t, {maxHeavy, quota = Infinity, ocr} = {}) {
   const a = {id: randomUUID(), email: 'a@example.com'};
