@@ -9,6 +9,7 @@ import 'package:pdfrx_engine/pdfrx_engine.dart' as engine;
 import 'common.dart';
 import 'editor.dart';
 import 'library.dart' show validName, bareName;
+import 'pdf_page_picker.dart';
 import 'pdf_tools.dart';
 import 'scan_data.dart';
 
@@ -125,8 +126,12 @@ class _SharedPdfReviewState extends State<SharedPdfReview> {
 
   void showPage(int target) {
     index = target;
+    preview = renderPreview(target);
+  }
+
+  Future<Uint8List> renderPreview(int target) {
     final page = pages[target];
-    preview = page.original == null
+    return page.original == null
         ? renderPage(page.scan!, maxSide: 1300)
         : pdfPageJpeg(page.original!, maxSide: 1300);
   }
@@ -184,29 +189,17 @@ class _SharedPdfReviewState extends State<SharedPdfReview> {
   }
 
   Future<void> extract() async {
-    final selected = await showDialog<String>(
-      context: context,
-      builder: (_) => _ReviewInput(
-        title: 'Trích trang',
-        label: 'Trang cần giữ',
-        hint: '1-3, 5',
-        initial: '',
-        validate: (value) {
-          if (value.trim().isEmpty) return 'Nhập các trang cần trích.';
-          try {
-            readPageRange(value, pages.length);
-            return null;
-          } on FormatException catch (failure) {
-            return failure.message;
-          }
-        },
+    final selected = await screen<List<int>>(
+      context,
+      PdfPagePicker(
+        pageCount: pages.length,
+        initialPage: index,
+        loadPage: renderPreview,
       ),
     );
     if (mounted && selected != null) {
       setState(() {
-        pages = [
-          for (final i in readPageRange(selected, pages.length)) pages[i],
-        ];
+        pages = [for (final i in selected) pages[i]];
         showPage(0);
       });
     }

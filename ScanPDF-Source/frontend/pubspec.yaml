@@ -1,7 +1,7 @@
 name: scanpdf
 description: Quét, chỉnh sửa và chia sẻ tài liệu PDF trên Android.
 publish_to: none
-version: 1.0.9+10
+version: 1.0.10+11
 environment:
   sdk: ^3.9.2
 dependencies:

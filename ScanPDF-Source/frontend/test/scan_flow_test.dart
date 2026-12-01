@@ -10,6 +10,7 @@ import 'package:scanpdf/account.dart';
 import 'package:scanpdf/editor.dart';
 import 'package:scanpdf/library.dart';
 import 'package:scanpdf/main.dart';
+import 'package:scanpdf/pdf_page_picker.dart';
 import 'package:scanpdf/scan_data.dart';
 import 'package:scanpdf/stitch_gallery.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -508,14 +509,13 @@ void main() {
       await tester.tap(extract);
       await tester.pumpAndSettle();
       expect(find.text('Tệp trên máy'), findsOneWidget);
-      expect(find.text('Chọn PDF từ thư viện'), findsNothing);
-      await tester.tap(find.text('Thư viện ScanPDF'));
-      await tester.pumpAndSettle();
-      expect(find.text('Chọn PDF từ thư viện'), findsOneWidget);
+      expect(find.text('PDF đã lưu'), findsOneWidget);
+      expect(find.text('Thư viện ScanPDF'), findsNothing);
       expect(find.text('Tệp riêng.pdf'), findsNothing);
       expect(find.text('Tệp Word.docx'), findsNothing);
       await tester.tap(find.text('Tài liệu A.pdf'));
       await tester.pumpAndSettle();
+      expect(find.text('Xem và chọn trang'), findsOneWidget);
       expect(find.text('Trang cần lấy'), findsOneWidget);
       await tester.tap(find.text('Trích và lưu PDF'));
       await tester.pumpAndSettle();
@@ -528,14 +528,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(merge);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Thư viện ScanPDF'));
-      await tester.pumpAndSettle();
-      expect(find.byType(CheckboxListTile), findsNWidgets(2));
+      expect(find.text('PDF đã lưu'), findsOneWidget);
+      expect(find.text('Tài liệu A.pdf'), findsOneWidget);
+      expect(find.text('Tài liệu B.pdf'), findsOneWidget);
       await tester.tap(find.text('Tài liệu A.pdf'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Tài liệu B.pdf'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Thêm 2 tệp'));
-      await tester.pumpAndSettle();
+      expect(find.text('Xem và chọn trang'), findsNWidgets(2));
       expect(find.text('Trang cần lấy'), findsNothing);
       final a = find.text('Tài liệu A.pdf');
       final b = find.text('Tài liệu B.pdf');
@@ -548,6 +548,54 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('PDF preview labels each page and returns the checked pages', (
+    tester,
+  ) async {
+    await tester.view.resetForPhone();
+    final requested = <int>[];
+    final image = paper(255, 255, 255);
+    List<int>? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () async {
+                selected = await screen<List<int>>(
+                  context,
+                  PdfPagePicker(
+                    pageCount: 3,
+                    initialPage: 1,
+                    initialSelection: const [0],
+                    loadPage: (page) async {
+                      requested.add(page);
+                      return image;
+                    },
+                  ),
+                );
+              },
+              child: const Text('Mở PDF'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Mở PDF'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Nội dung trang 2'), findsOneWidget);
+    expect(find.textContaining('Trang 2 / 3'), findsOneWidget);
+    await tester.tap(find.text('Lấy trang 2'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Trang sau'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Nội dung trang 3'), findsOneWidget);
+    expect(find.textContaining('Trang 3 / 3'), findsOneWidget);
+    await tester.tap(find.text('Áp dụng 2 trang'));
+    await tester.pumpAndSettle();
+    expect(selected, [0, 1]);
+    expect(requested, [1, 2]);
+  });
 
   testWidgets(
     'page order is preserved through PDF export and return to library',
@@ -589,6 +637,7 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
       });
+
       await tester.pumpAndSettle();
       expect(find.text('Tài liệu đã sẵn sàng'), findsOneWidget);
       final saved = data.list('demo').single;

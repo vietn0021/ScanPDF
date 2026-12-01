@@ -9,6 +9,7 @@ import 'common.dart';
 import 'library.dart' show bareName, validName;
 import 'pdf_canvas.dart';
 import 'pdf_mutations_stub.dart' if (dart.library.io) 'pdf_mutations.dart';
+import 'pdf_page_picker.dart';
 import 'pdf_preview.dart';
 import 'scan_data.dart';
 
@@ -142,11 +143,30 @@ Future<Uint8List> _readFile(XFile file, int expected) async {
 }
 
 class _PdfSource {
-  const _PdfSource(this.name, this.length, this.read, {this.saved});
+  _PdfSource(this.name, this.length, this.read, {this.saved});
   final String name;
   final Future<int> Function() length;
   final Future<Uint8List> Function(int expected) read;
   final SavedScan? saved;
+  Uint8List? reviewedBytes;
+  List<int>? selectedPages;
+
+  Future<Uint8List> readPdf({int remaining = _fileLimit}) async {
+    final reviewed = reviewedBytes;
+    final size = reviewed?.length ?? await length();
+    if (size < 5 || size > remaining) {
+      throw const FormatException(
+        'Tổng dung lượng tệp mỗi lượt tối đa 40 MiB.',
+      );
+    }
+    if (reviewed != null) return reviewed;
+    final bytes = await read(size);
+    if (bytes.length != size ||
+        !listEquals(bytes.sublist(0, 5), const [37, 80, 68, 70, 45])) {
+      throw const FormatException('Tệp PDF không hợp lệ hoặc đã thay đổi.');
+    }
+    return bytes;
+  }
 }
 
 enum PdfTool {
@@ -155,7 +175,11 @@ enum PdfTool {
     'Lưu PDF từ máy vào ScanPDF',
     Icons.file_open_outlined,
   ),
-  merge('Ghép PDF', 'Gộp nhiều tệp thành một PDF', Icons.layers_outlined),
+  merge(
+    'Ghép PDF',
+    'Ghép cả tệp hoặc từng trang vào một PDF',
+    Icons.layers_outlined,
+  ),
   extract(
     'Trích trang PDF',
     'Tạo PDF riêng từ các trang đã chọn',
@@ -198,12 +222,15 @@ class PdfToolsScreen extends StatefulWidget {
 
 class _PdfToolsScreenState extends State<PdfToolsScreen> {
   final sources = <_PdfSource>[];
+  final scroll = ScrollController();
   final name = TextEditingController();
   final range = TextEditingController();
   bool busy = false, choosing = false;
   String? error;
 
   bool get singleFile => widget.tool != PdfTool.merge;
+  bool get inlineLibrary =>
+      widget.tool == PdfTool.merge || widget.tool == PdfTool.extract;
   int get sourceLimit => singleFile ? 1 : 8;
   bool get canChoose =>
       !busy && !choosing && (singleFile || sources.length < sourceLimit);
@@ -242,6 +269,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
 
   @override
   void dispose() {
+    scroll.dispose();
     name.dispose();
     range.dispose();
     super.dispose();
@@ -260,6 +288,7 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       }
       error = null;
     });
+    if (inlineLibrary && scroll.hasClients) scroll.jumpTo(0);
   }
 
   Future<void> pick({bool fromLibrary = false}) async {
@@ -305,89 +334,112 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
   }
 
   Future<List<_PdfSource>> pickLibrary() async {
-    final added = sources.map((source) => source.saved?.id).toSet();
     final docs = widget.store
         .list(widget.owner)
-        .where((doc) => !doc.isWord && (singleFile || !added.contains(doc.id)))
+        .where((doc) => !doc.isWord)
         .toList();
     if (docs.isEmpty) {
       notice(context, 'Không có PDF nào trong thư viện để chọn.');
       return [];
     }
-    final multiple = !singleFile;
-    final room = sourceLimit - sources.length;
-    final selected = <SavedScan>[];
-    final items = await showModalBottomSheet<List<SavedScan>>(
+    final item = await showModalBottomSheet<SavedScan>(
       context: context,
       isScrollControlled: true,
       builder: (sheet) => SafeArea(
-        child: StatefulBuilder(
-          builder: (context, updateSelection) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: SectionTitle('Chọn PDF từ thư viện'),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: SectionTitle('Chọn PDF từ thư viện'),
+            ),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: docs.length,
+                itemBuilder: (_, i) =>
+                    savedTile(docs[i], () => Navigator.pop(sheet, docs[i])),
               ),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: docs.length,
-                  itemBuilder: (_, i) {
-                    final doc = docs[i];
-                    final title = Text(
-                      doc.filename,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    );
-                    final subtitle = Text(
-                      '${doc.count} trang · ${fileSize(doc.size)}',
-                    );
-                    if (!multiple) {
-                      return ListTile(
-                        leading: const Icon(Icons.picture_as_pdf_outlined),
-                        title: title,
-                        subtitle: subtitle,
-                        onTap: () => Navigator.pop(sheet, [doc]),
-                      );
-                    }
-                    final checked = selected.contains(doc);
-                    return CheckboxListTile(
-                      title: title,
-                      subtitle: subtitle,
-                      value: checked,
-                      onChanged: !checked && selected.length >= room
-                          ? null
-                          : (_) => updateSelection(() {
-                              if (checked) {
-                                selected.remove(doc);
-                              } else {
-                                selected.add(doc);
-                              }
-                            }),
-                    );
-                  },
-                ),
-              ),
-              if (multiple)
-                CommandBar(
-                  child: FilledButton(
-                    onPressed: selected.isEmpty
-                        ? null
-                        : () => Navigator.pop(sheet, selected),
-                    child: Text(
-                      selected.isEmpty
-                          ? 'Thêm tệp'
-                          : 'Thêm ${selected.length} tệp',
-                    ),
-                  ),
-                ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
-    return [for (final item in items ?? <SavedScan>[]) fromLibrary(item)];
+    return item == null ? [] : [fromLibrary(item)];
+  }
+
+  Widget savedTile(SavedScan doc, VoidCallback? onTap) => ListTile(
+    leading: const Icon(Icons.picture_as_pdf_outlined),
+    title: Text(doc.filename, maxLines: 2, overflow: TextOverflow.ellipsis),
+    subtitle: Text('${doc.count} trang · ${fileSize(doc.size)}'),
+    onTap: onTap,
+  );
+
+  Future<void> choosePages(_PdfSource source) async {
+    if (busy || choosing) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    engine.PdfDocument? document;
+    try {
+      final reviewedSize = sources
+          .where((item) => item != source)
+          .fold(0, (size, item) => size + (item.reviewedBytes?.length ?? 0));
+      final bytes = await source.readPdf(remaining: _fileLimit - reviewedSize);
+      final input = document = await openPdf(bytes);
+      if (!mounted) return;
+      if (input.isEncrypted) {
+        throw const FormatException(
+          'Hãy chọn PDF không được khóa bằng mật khẩu.',
+        );
+      }
+      final pageCount = input.pages.length;
+      if (pageCount < 1 || pageCount > pdfToolPageLimit) {
+        throw const FormatException('Tài liệu phải có từ 1 đến 100 trang.');
+      }
+      // Save from the same bytes the user reviewed.
+      source.reviewedBytes = bytes;
+      final openedFromViewer =
+          widget.initial != null && source.saved?.id == widget.initial!.id;
+      var initialSelection = source.selectedPages ?? <int>[];
+      if (singleFile && range.text.trim().isNotEmpty) {
+        try {
+          initialSelection = readPageRange(range.text, pageCount);
+        } on FormatException {
+          // Let the picker replace an invalid typed range.
+        }
+      }
+      final selected = await screen<List<int>>(
+        context,
+        PdfPagePicker(
+          pageCount: pageCount,
+          title: singleFile ? 'Chọn trang cần trích' : source.name,
+          initialPage: initialSelection.isNotEmpty
+              ? initialSelection.first
+              : openedFromViewer
+              ? widget.initialPage.clamp(0, pageCount - 1)
+              : 0,
+          initialSelection: initialSelection,
+          loadPage: (page) => pdfPageJpeg(input.pages[page]),
+        ),
+      );
+      if (mounted && selected != null) {
+        if (singleFile) {
+          range.text = selected.map((page) => page + 1).join(', ');
+        } else {
+          source.selectedPages = selected;
+        }
+      }
+    } on FormatException catch (failure) {
+      if (mounted) setState(() => error = failure.message);
+    } catch (_) {
+      if (mounted) setState(() => error = 'Không thể mở PDF để xem trang.');
+    } finally {
+      await document?.dispose();
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Future<void> save() async {
@@ -413,20 +465,8 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
       final selections = <List<int>>[];
       var pageCount = 0;
       for (final source in sources) {
-        final length = await source.length();
-        if (length < 5 ||
-            length > _fileLimit ||
-            bytesTotal + length > _fileLimit) {
-          throw const FormatException(
-            'Tổng dung lượng tệp mỗi lượt tối đa 40 MiB.',
-          );
-        }
-        final bytes = await source.read(length);
-        if (bytes.length != length ||
-            !listEquals(bytes.sublist(0, 5), const [37, 80, 68, 70, 45])) {
-          throw const FormatException('Tệp PDF không hợp lệ hoặc đã thay đổi.');
-        }
-        bytesTotal += length;
+        final bytes = await source.readPdf(remaining: _fileLimit - bytesTotal);
+        bytesTotal += bytes.length;
         final input = await openPdf(bytes);
         inputs.add(input);
         if (widget.tool == PdfTool.importFile) importBytes = bytes;
@@ -435,10 +475,12 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
             'Hãy chọn PDF không được khóa bằng mật khẩu.',
           );
         }
-        final selected = readPageRange(
-          widget.tool == PdfTool.extract ? range.text : '',
-          input.pages.length,
-        );
+        final selected =
+            source.selectedPages ??
+            readPageRange(
+              widget.tool == PdfTool.extract ? range.text : '',
+              input.pages.length,
+            );
         pageCount += selected.length;
         if (pageCount > pdfToolPageLimit) {
           throw const FormatException('PDF kết quả tối đa 100 trang.');
@@ -536,126 +578,201 @@ class _PdfToolsScreenState extends State<PdfToolsScreen> {
   void move(int from, int to) =>
       setState(() => sources.insert(to, sources.removeAt(from)));
 
-  @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !busy,
-    child: Scaffold(
-      appBar: AppBar(title: Text(widget.tool.title)),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Text(widget.tool.detail, style: const TextStyle(color: muted)),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                onPressed: canChoose ? () => pick() : null,
-                icon: const Icon(Icons.upload_file_outlined),
-                label: const Text('Tệp trên máy'),
-              ),
-              if (widget.tool != PdfTool.importFile)
-                OutlinedButton.icon(
-                  onPressed: canChoose ? () => pick(fromLibrary: true) : null,
-                  icon: const Icon(Icons.folder_outlined),
-                  label: const Text('Thư viện ScanPDF'),
+  Widget sourceCard(int index, _PdfSource source) {
+    final selection = source.selectedPages;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Panel(
+        padding: const EdgeInsets.all(8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    source.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
+                if (sources.length > 1) ...[
+                  IconButton(
+                    tooltip: 'Chuyển lên',
+                    onPressed: !busy && !choosing && index > 0
+                        ? () => move(index, index - 1)
+                        : null,
+                    icon: const Icon(Icons.arrow_upward),
+                  ),
+                  IconButton(
+                    tooltip: 'Chuyển xuống',
+                    onPressed: !busy && !choosing && index + 1 < sources.length
+                        ? () => move(index, index + 1)
+                        : null,
+                    icon: const Icon(Icons.arrow_downward),
+                  ),
+                ],
+                IconButton(
+                  tooltip: 'Bỏ tệp',
+                  onPressed: busy || choosing
+                      ? null
+                      : () => setState(() => sources.removeAt(index)),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+            if (!singleFile) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  selection == null
+                      ? 'Toàn bộ tệp'
+                      : 'Trang ${selection.map((i) => i + 1).join(', ')}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: muted),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: busy || choosing ? null : () => choosePages(source),
+                icon: const Icon(Icons.preview_outlined),
+                label: const Text('Xem và chọn trang'),
+              ),
             ],
-          ),
-          const SizedBox(height: 12),
-          for (final (i, source) in sources.indexed)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Panel(
-                padding: const EdgeInsets.all(8),
-                child: Row(
-                  children: [
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        source.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (sources.length > 1) ...[
-                      IconButton(
-                        tooltip: 'Chuyển lên',
-                        onPressed: !busy && !choosing && i > 0
-                            ? () => move(i, i - 1)
-                            : null,
-                        icon: const Icon(Icons.arrow_upward),
-                      ),
-                      IconButton(
-                        tooltip: 'Chuyển xuống',
-                        onPressed: !busy && !choosing && i < sources.length - 1
-                            ? () => move(i, i + 1)
-                            : null,
-                        icon: const Icon(Icons.arrow_downward),
-                      ),
-                    ],
-                    IconButton(
-                      tooltip: 'Bỏ tệp',
-                      onPressed: busy || choosing
-                          ? null
-                          : () => setState(() => sources.removeAt(i)),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          if (sources.length == 1 && widget.tool == PdfTool.extract)
-            TextField(
-              controller: range,
-              maxLength: 500,
-              enabled: !busy,
-              decoration: const InputDecoration(
-                labelText: 'Trang cần lấy',
-                hintText: '1-3, 5',
-                helperText: 'Ví dụ 1-3, 5 để lấy trang 1 đến 3 và trang 5.',
-                helperMaxLines: 2,
-                counterText: '',
-              ),
-            ),
-          if (sources.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            TextField(
-              controller: name,
-              maxLength: 116,
-              enabled: !busy,
-              decoration: const InputDecoration(
-                labelText: 'Tên tệp kết quả',
-                suffixText: '.pdf',
-                counterText: '',
-              ),
-            ),
           ],
-          if (error != null) ...[
-            const SizedBox(height: 12),
-            InfoStrip(icon: Icons.error_outline, text: error!, error: true),
-          ],
-          if (busy)
-            const Padding(
-              padding: EdgeInsets.only(top: 16),
-              child: LinearProgressIndicator(),
-            ),
-        ],
-      ),
-      bottomNavigationBar: CommandBar(
-        child: FilledButton.icon(
-          onPressed: canSave ? save : null,
-          icon: const Icon(Icons.save_alt),
-          label: Text(switch (widget.tool) {
-            PdfTool.merge => 'Ghép và lưu PDF',
-            PdfTool.extract => 'Trích và lưu PDF',
-            PdfTool.mark => 'Mở bản xem trước',
-            PdfTool.compress => 'Nén và lưu bản sao',
-            PdfTool.importFile => 'Lưu vào thư viện',
-          }),
         ),
       ),
-    ),
-  );
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final added = sources.map((source) => source.saved?.id).toSet();
+    final saved = inlineLibrary
+        ? widget.store
+              .list(widget.owner)
+              .where((doc) => !doc.isWord && !added.contains(doc.id))
+              .toList()
+        : <SavedScan>[];
+    final form = [
+      Text(widget.tool.detail, style: const TextStyle(color: muted)),
+      const SizedBox(height: 12),
+      if (!inlineLibrary)
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            OutlinedButton.icon(
+              onPressed: canChoose ? () => pick() : null,
+              icon: const Icon(Icons.upload_file_outlined),
+              label: const Text('Tệp trên máy'),
+            ),
+            if (widget.tool != PdfTool.importFile)
+              OutlinedButton.icon(
+                onPressed: canChoose ? () => pick(fromLibrary: true) : null,
+                icon: const Icon(Icons.folder_outlined),
+                label: const Text('Thư viện ScanPDF'),
+              ),
+          ],
+        ),
+      if (!singleFile && sources.isNotEmpty) ...[
+        const SectionTitle('Thứ tự ghép'),
+        const SizedBox(height: 8),
+      ],
+      for (final (i, source) in sources.indexed) sourceCard(i, source),
+      if (sources.length == 1 && widget.tool == PdfTool.extract) ...[
+        OutlinedButton.icon(
+          onPressed: canSave ? () => choosePages(sources.single) : null,
+          icon: const Icon(Icons.preview_outlined),
+          label: const Text('Xem và chọn trang'),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: range,
+          maxLength: 500,
+          enabled: !busy,
+          decoration: const InputDecoration(
+            labelText: 'Trang cần lấy',
+            hintText: '1-3, 5',
+            helperText: 'Ví dụ 1-3, 5 để lấy trang 1 đến 3 và trang 5.',
+            helperMaxLines: 2,
+            counterText: '',
+          ),
+        ),
+      ],
+      if (sources.isNotEmpty) ...[
+        const SizedBox(height: 10),
+        TextField(
+          controller: name,
+          maxLength: 116,
+          enabled: !busy,
+          decoration: const InputDecoration(
+            labelText: 'Tên tệp kết quả',
+            suffixText: '.pdf',
+            counterText: '',
+          ),
+        ),
+      ],
+      if (error != null) ...[
+        const SizedBox(height: 12),
+        InfoStrip(icon: Icons.error_outline, text: error!, error: true),
+      ],
+      if (busy)
+        const Padding(
+          padding: EdgeInsets.only(top: 16),
+          child: LinearProgressIndicator(),
+        ),
+      if (inlineLibrary) ...[
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            const Expanded(child: SectionTitle('PDF đã lưu')),
+            TextButton.icon(
+              onPressed: canChoose ? () => pick() : null,
+              icon: const Icon(Icons.upload_file_outlined),
+              label: const Text('Tệp trên máy'),
+            ),
+          ],
+        ),
+        if (saved.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 8),
+            child: Text('Không có PDF đã lưu để chọn.'),
+          ),
+      ],
+    ];
+    return PopScope(
+      canPop: !busy,
+      child: Scaffold(
+        appBar: AppBar(title: Text(widget.tool.title)),
+        body: ListView.builder(
+          controller: scroll,
+          padding: const EdgeInsets.all(16),
+          itemCount: form.length + saved.length,
+          itemBuilder: (_, index) {
+            if (index < form.length) return form[index];
+            final doc = saved[index - form.length];
+            return savedTile(
+              doc,
+              canChoose ? () => add([fromLibrary(doc)]) : null,
+            );
+          },
+        ),
+        bottomNavigationBar: CommandBar(
+          child: FilledButton.icon(
+            onPressed: canSave ? save : null,
+            icon: const Icon(Icons.save_alt),
+            label: Text(switch (widget.tool) {
+              PdfTool.merge => 'Ghép và lưu PDF',
+              PdfTool.extract => 'Trích và lưu PDF',
+              PdfTool.mark => 'Mở bản xem trước',
+              PdfTool.compress => 'Nén và lưu bản sao',
+              PdfTool.importFile => 'Lưu vào thư viện',
+            }),
+          ),
+        ),
+      ),
+    );
+  }
 }
