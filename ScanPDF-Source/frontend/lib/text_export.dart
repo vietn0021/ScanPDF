@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import 'common.dart';
 import 'ocr.dart';
+import 'online/api_client.dart';
 import 'online/session_store.dart';
 import 'pdf_tools.dart' show openPdf, pdfPageJpeg;
 import 'scan_data.dart';
@@ -12,13 +13,20 @@ import 'text_document.dart';
 class TextExportScreen extends StatefulWidget {
   const TextExportScreen({
     super.key,
-    required this.pages,
+    required this.pageCount,
+    required this.loadPage,
     required this.session,
     required this.store,
     required this.owner,
-  });
+  }) : assert(pageCount > 0);
 
-  final List<ScanPage> pages;
+  final int pageCount;
+  final Future<Uint8List> Function(
+    int index, {
+    required int maxSide,
+    required int quality,
+  })
+  loadPage;
   final OnlineSession session;
   final ScanStore store;
   final String owner;
@@ -28,26 +36,27 @@ class TextExportScreen extends StatefulWidget {
 }
 
 class _TextExportScreenState extends State<TextExportScreen> {
-  late final edits = List<TextEditingController?>.filled(
-    widget.pages.length,
+  late final edits = List<TextDocumentController?>.filled(
+    widget.pageCount,
     null,
   );
   late final layouts = List<TextPageLayout>.filled(
-    widget.pages.length,
+    widget.pageCount,
     TextPageLayout.body,
   );
   int selected = 0;
   int? reading;
+  int retryIn = 0;
   bool saving = false,
       addingFont = false,
       stopRequested = false,
       changed = false;
   String? failure;
   TextDocumentFont family = TextDocumentFont.arial;
-  final pdfFonts = <TextDocumentFont, PdfFontPair>{};
+  final pdfFonts = <TextDocumentFont, PdfFontFaces>{};
 
   bool get busy => reading != null || saving || addingFont;
-  int get recognized => edits.whereType<TextEditingController>().length;
+  int get recognized => edits.whereType<TextDocumentController>().length;
 
   @override
   void dispose() {
@@ -75,13 +84,34 @@ class _TextExportScreenState extends State<TextExportScreen> {
       for (var i = 0; i < edits.length; i++) {
         if (edits[i] != null) continue;
         setState(() => reading = i);
-        final bytes = await renderOcrScan(widget.pages[i]);
+        final bytes = await widget.loadPage(
+          i,
+          maxSide: ocrImageMaxSide,
+          quality: ocrJpegQuality,
+        );
         if (!mounted || stopRequested) return;
-        final lines = await recognizeScan(widget.session, bytes);
+        List<OcrLine> lines;
+        try {
+          lines = await recognizeScan(widget.session, bytes);
+        } on ApiFailure catch (error) {
+          if (error.status != 429) rethrow;
+          if (!mounted || stopRequested) return;
+          for (
+            var seconds = (error.retryAfterSeconds ?? 60).clamp(1, 60);
+            seconds > 0;
+            seconds--
+          ) {
+            setState(() => retryIn = seconds);
+            await Future<void>.delayed(const Duration(seconds: 1));
+            if (!mounted || stopRequested) return;
+          }
+          setState(() => retryIn = 0);
+          lines = await recognizeScan(widget.session, bytes);
+        }
         if (!mounted || stopRequested) return;
         final draft = draftFromOcr(lines);
         setState(() {
-          edits[i] = TextEditingController(text: draft.text);
+          edits[i] = TextDocumentController(draft);
           layouts[i] = draft.layout;
         });
       }
@@ -90,13 +120,17 @@ class _TextExportScreenState extends State<TextExportScreen> {
         setState(() => failure = 'Trang ${reading! + 1}. ${ocrError(error)}');
       }
     } finally {
-      if (mounted) setState(() => reading = null);
+      if (mounted) {
+        setState(() {
+          reading = null;
+          retryIn = 0;
+        });
+      }
     }
   }
 
   Future<void> viewSource() async {
-    final page = widget.pages[selected];
-    final source = renderPage(page, maxSide: 1600);
+    final source = widget.loadPage(selected, maxSide: 1600, quality: 88);
     await showDialog<void>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -150,9 +184,9 @@ class _TextExportScreenState extends State<TextExportScreen> {
         ],
       );
       if (!mounted || files.isEmpty) return;
-      if (files.length != 2) {
+      if (files.length != 2 && files.length != 4) {
         throw const FormatException(
-          'Chọn hai tệp .ttf gồm bản thường và bản đậm.',
+          'Chọn hai tệp .ttf thường và đậm. Có thể thêm cả bản nghiêng và đậm nghiêng.',
         );
       }
       final faces = <String, ByteData>{};
@@ -170,14 +204,26 @@ class _TextExportScreenState extends State<TextExportScreen> {
       }
       final regular = faces[selectedFamily.regularName];
       final bold = faces[selectedFamily.boldName];
+      final italic = faces[selectedFamily.italicName];
+      final boldItalic = faces[selectedFamily.boldItalicName];
       if (regular == null || bold == null) {
         throw FormatException(
           'Chọn đúng hai tệp ${selectedFamily.name} thường và đậm.',
         );
       }
+      if (files.length == 4 && (italic == null || boldItalic == null)) {
+        throw FormatException(
+          'Chọn cả bản nghiêng và đậm nghiêng của ${selectedFamily.name}.',
+        );
+      }
       if (mounted) {
         setState(
-          () => pdfFonts[selectedFamily] = (regular: regular, bold: bold),
+          () => pdfFonts[selectedFamily] = (
+            regular: regular,
+            bold: bold,
+            italic: italic,
+            boldItalic: boldItalic,
+          ),
         );
       }
     } on FormatException catch (error) {
@@ -193,9 +239,10 @@ class _TextExportScreenState extends State<TextExportScreen> {
     if (busy || recognized != edits.length) return;
     final drafts = [
       for (final (i, controller) in edits.indexed)
-        (text: controller!.text, layout: layouts[i]),
+        controller!.draft(layouts[i]),
     ];
     if (!drafts.any((draft) => draft.text.trim().isNotEmpty)) return;
+    FocusScope.of(context).unfocus();
     final day = DateTime.now().toIso8601String().substring(0, 10);
     setState(() => saving = true);
     try {
@@ -244,10 +291,11 @@ class _TextExportScreenState extends State<TextExportScreen> {
   @override
   Widget build(BuildContext context) {
     final editor = edits[selected];
+    final chosenFaces = pdfFonts[family];
     final canSave =
         !busy &&
         recognized == edits.length &&
-        edits.whereType<TextEditingController>().any(
+        edits.whereType<TextDocumentController>().any(
           (edit) => edit.text.trim().isNotEmpty,
         );
     return PopScope(
@@ -263,7 +311,7 @@ class _TextExportScreenState extends State<TextExportScreen> {
         if (context.mounted && leave) Navigator.pop(context);
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('Văn bản từ ảnh')),
+        appBar: AppBar(title: const Text('Xuất văn bản')),
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: [
@@ -271,6 +319,10 @@ class _TextExportScreenState extends State<TextExportScreen> {
             if (reading != null) ...[
               const SizedBox(height: 8),
               Text('Đang đọc trang ${reading! + 1}/${edits.length}'),
+              if (retryIn > 0)
+                Text(
+                  'Máy chủ giới hạn lượt OCR. Tự đọc tiếp sau $retryIn giây.',
+                ),
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton(
@@ -359,32 +411,73 @@ class _TextExportScreenState extends State<TextExportScreen> {
                         if (option != null) setState(() => family = option);
                       },
               ),
-              if (pdfFonts.containsKey(family))
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text('PDF dùng tệp ${family.name} đã chọn.'),
-                )
-              else ...[
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(
-                    'PDF dùng ${family.compatible} tương thích với ${family.name}.',
-                  ),
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  chosenFaces == null
+                      ? 'PDF dùng ${family.compatible} tương thích với ${family.name}.'
+                      : chosenFaces.italic == null
+                      ? 'PDF dùng ${family.name} đã chọn. Kiểu nghiêng dùng ${family.compatible}.'
+                      : 'PDF dùng đủ bốn kiểu chữ ${family.name} đã chọn.',
                 ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton(
-                    onPressed: busy ? null : choosePdfFont,
-                    child: Text('Chọn tệp ${family.name} cho PDF'),
-                  ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: busy ? null : choosePdfFont,
+                  child: Text('Chọn tệp ${family.name} cho PDF'),
                 ),
-              ],
+              ),
               if (layouts[selected] == TextPageLayout.contents) ...[
                 const Text(
                   'Đặt số trang sau dấu … hoặc ba dấu chấm. Soát lại các số với ảnh gốc.',
                 ),
                 const SizedBox(height: 10),
               ],
+              TextFieldTapRegion(
+                child: ListenableBuilder(
+                  listenable: editor,
+                  builder: (_, _) => Wrap(
+                    children: [
+                      for (final (mark, label, icon) in const [
+                        (TextMark.bold, 'In đậm', Icons.format_bold),
+                        (TextMark.italic, 'In nghiêng', Icons.format_italic),
+                      ])
+                        IconButton(
+                          tooltip: label,
+                          icon: Icon(icon),
+                          isSelected: editor.hasMark(mark),
+                          onPressed: busy
+                              ? null
+                              : () {
+                                  editor.toggleMark(mark);
+                                  setState(() => changed = true);
+                                },
+                        ),
+                      for (final (align, label, icon) in const [
+                        (TextAlign.left, 'Căn trái', Icons.format_align_left),
+                        (
+                          TextAlign.center,
+                          'Căn giữa',
+                          Icons.format_align_center,
+                        ),
+                        (TextAlign.right, 'Căn phải', Icons.format_align_right),
+                      ])
+                        IconButton(
+                          tooltip: label,
+                          icon: Icon(icon),
+                          isSelected: editor.currentAlignment == align,
+                          onPressed: busy
+                              ? null
+                              : () {
+                                  editor.align(align);
+                                  setState(() => changed = true);
+                                },
+                        ),
+                    ],
+                  ),
+                ),
+              ),
               TextField(
                 key: ValueKey('text-$selected'),
                 controller: editor,
@@ -396,6 +489,9 @@ class _TextExportScreenState extends State<TextExportScreen> {
                 decoration: const InputDecoration(
                   labelText: 'Sửa văn bản',
                   alignLabelWithHint: true,
+                  helperText:
+                      'Bôi chọn chữ hoặc đặt con trỏ vào dòng cần định dạng.',
+                  helperMaxLines: 2,
                 ),
               ),
             ] else if (!busy)

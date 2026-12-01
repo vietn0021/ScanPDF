@@ -7,9 +7,10 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 class ApiFailure implements Exception {
-  const ApiFailure(this.status, this.message);
+  const ApiFailure(this.status, this.message, {this.retryAfterSeconds});
   final int status;
   final String message;
+  final int? retryAfterSeconds;
 }
 
 class ScanApi {
@@ -91,6 +92,7 @@ class ScanApi {
       throw ApiFailure(
         response.statusCode,
         error?['message'] as String? ?? 'Không thể xử lý yêu cầu.',
+        retryAfterSeconds: int.tryParse(response.headers['retry-after'] ?? ''),
       );
     } on FormatException {
       throw ApiFailure(response.statusCode, 'Phản hồi máy chủ không hợp lệ.');

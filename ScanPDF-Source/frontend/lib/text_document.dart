@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:archive/archive.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -17,6 +18,8 @@ enum TextDocumentFont {
     'LiberationSans',
     'ArialMT',
     'Arial-BoldMT',
+    'Arial-ItalicMT',
+    'Arial-BoldItalicMT',
   ),
   timesNewRoman(
     'Times New Roman',
@@ -24,6 +27,8 @@ enum TextDocumentFont {
     'LiberationSerif',
     'TimesNewRomanPSMT',
     'TimesNewRomanPS-BoldMT',
+    'TimesNewRomanPS-ItalicMT',
+    'TimesNewRomanPS-BoldItalicMT',
   );
 
   const TextDocumentFont(
@@ -32,14 +37,225 @@ enum TextDocumentFont {
     this.asset,
     this.regularName,
     this.boldName,
+    this.italicName,
+    this.boldItalicName,
   );
 
-  final String name, compatible, asset, regularName, boldName;
+  final String name,
+      compatible,
+      asset,
+      regularName,
+      boldName,
+      italicName,
+      boldItalicName;
 }
 
-typedef PdfFontPair = ({ByteData regular, ByteData bold});
-typedef TextDraft = ({String text, TextPageLayout layout});
-typedef TextRow = ({String text, bool title, String? pageNumber});
+typedef PdfFontFaces = ({
+  ByteData regular,
+  ByteData bold,
+  ByteData? italic,
+  ByteData? boldItalic,
+});
+
+enum TextMark {
+  bold(1),
+  italic(2);
+
+  const TextMark(this.bit);
+  final int bit;
+}
+
+const _bold = 1,
+    _italic = 2,
+    _ink = 3,
+    _heading = 4,
+    _center = 8,
+    _rightAlign = 16;
+const _alignment = _center | _rightAlign;
+
+class TextDraft {
+  const TextDraft({
+    required this.text,
+    required this.layout,
+    this.formats = const [],
+  });
+
+  final String text;
+  final TextPageLayout layout;
+  // Indexed by UTF-16 offset to match Flutter selections and edits.
+  final List<int> formats;
+}
+
+typedef TextRun = ({String text, int marks});
+typedef TextRow = ({
+  List<TextRun> runs,
+  bool title,
+  TextAlign alignment,
+  String? pageNumber,
+  String text,
+});
+
+class TextDocumentController extends TextEditingController {
+  TextDocumentController(TextDraft draft)
+    : _formats = draft.formats.isEmpty
+          ? Uint8List(draft.text.length)
+          : Uint8List.fromList(draft.formats),
+      super(text: draft.text);
+
+  Uint8List _formats;
+
+  TextDraft draft(TextPageLayout layout) => TextDraft(
+    text: text,
+    layout: layout,
+    formats: Uint8List.fromList(_formats),
+  );
+
+  @override
+  set value(TextEditingValue next) {
+    final previous = value;
+    if (previous.text != next.text) {
+      final before = previous.text;
+      final after = next.text;
+      final shorter = math.min(before.length, after.length);
+      final selectionHint = previous.selection.isValid && next.selection.isValid
+          ? math.min(previous.selection.start, next.selection.start)
+          : shorter;
+      var start = 0;
+      while (start < math.min(shorter, selectionHint) &&
+          before.codeUnitAt(start) == after.codeUnitAt(start)) {
+        start++;
+      }
+      var suffix = 0;
+      while (suffix < shorter - start &&
+          before.codeUnitAt(before.length - suffix - 1) ==
+              after.codeUnitAt(after.length - suffix - 1)) {
+        suffix++;
+      }
+      while (start < shorter - suffix &&
+          before.codeUnitAt(start) == after.codeUnitAt(start)) {
+        start++;
+      }
+      final nextFormats = Uint8List(after.length);
+      nextFormats.setRange(0, start, _formats);
+      final styleIndex = start > 0 && before.codeUnitAt(start - 1) != 10
+          ? start - 1
+          : start;
+      final style = styleIndex < _formats.length ? _formats[styleIndex] : 0;
+      nextFormats.fillRange(start, after.length - suffix, style);
+      nextFormats.setRange(
+        after.length - suffix,
+        after.length,
+        _formats,
+        before.length - suffix,
+      );
+      _formats = nextFormats;
+    }
+    super.value = next;
+  }
+
+  int _lineStart(int offset) =>
+      offset == 0 ? 0 : text.lastIndexOf('\n', offset - 1) + 1;
+
+  int _lineEnd(int offset) {
+    final end = text.indexOf('\n', offset);
+    return end < 0 ? text.length : end;
+  }
+
+  TextRange get _selectedText {
+    final start = selection.isValid ? selection.start : 0;
+    return selection.isCollapsed
+        ? TextRange(start: _lineStart(start), end: _lineEnd(start))
+        : TextRange(start: start, end: selection.end);
+  }
+
+  bool hasMark(TextMark mark) {
+    final range = _selectedText;
+    return !range.isCollapsed &&
+        _formats
+            .getRange(range.start, range.end)
+            .every((style) => style & mark.bit != 0);
+  }
+
+  void toggleMark(TextMark mark) {
+    final range = _selectedText;
+    final remove = hasMark(mark);
+    for (var i = range.start; i < range.end; i++) {
+      _formats[i] = remove ? _formats[i] & ~mark.bit : _formats[i] | mark.bit;
+    }
+    notifyListeners();
+  }
+
+  TextAlign get currentAlignment {
+    final start = _lineStart(selection.isValid ? selection.start : 0);
+    return _textAlignment(start < _formats.length ? _formats[start] : 0);
+  }
+
+  void align(TextAlign align) {
+    final range = _selectedText;
+    final start = _lineStart(range.start);
+    final end = _lineEnd(range.isCollapsed ? range.end : range.end - 1);
+    final flag = switch (align) {
+      TextAlign.center => _center,
+      TextAlign.right => _rightAlign,
+      _ => 0,
+    };
+    for (var i = start; i < end; i++) {
+      _formats[i] = (_formats[i] & ~_alignment) | flag;
+    }
+    notifyListeners();
+  }
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final composing = value.composing;
+    final underline = withComposing && value.isComposingRangeValid;
+    return TextSpan(
+      style: style,
+      children: [
+        for (final run in _runs(
+          text,
+          0,
+          text.length,
+          (i) =>
+              _formats[i] & _ink |
+              (underline && i >= composing.start && i < composing.end ? 4 : 0),
+        ))
+          TextSpan(
+            text: run.text,
+            style: TextStyle(
+              fontWeight: run.marks & _bold != 0 ? FontWeight.bold : null,
+              fontStyle: run.marks & _italic != 0 ? FontStyle.italic : null,
+              decoration: run.marks & 4 != 0 ? TextDecoration.underline : null,
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+TextAlign _textAlignment(int style) => switch (style & _alignment) {
+  _center => TextAlign.center,
+  _rightAlign => TextAlign.right,
+  _ => TextAlign.left,
+};
+
+List<TextRun> _runs(String text, int start, int end, int Function(int) markAt) {
+  final result = <TextRun>[];
+  while (start < end) {
+    final marks = markAt(start);
+    var next = start + 1;
+    while (next < end && markAt(next) == marks) {
+      next++;
+    }
+    result.add((text: text.substring(start, next), marks: marks));
+    start = next;
+  }
+  return result;
+}
 
 final _contentsTitle = RegExp(r'^m[ụu]c\s+l[ụu]c$', caseSensitive: false);
 final _entry = RegExp(
@@ -48,9 +264,16 @@ final _entry = RegExp(
 );
 final _leader = RegExp(r'^(.*?)\s*(?:\t+|[.…·]{2,}|…+)\s*([0-9]+)\s*$');
 final _digits = RegExp(r'^\d{1,4}$');
+final _section = RegExp(
+  r'^(?:chương|phần|mục)\s+(?:[ivxlcdm]{1,8}|\d{1,3})\s*[.:]?$',
+  caseSensitive: false,
+);
+final _article = RegExp(r'^điều\s+\d+[a-z]?\.(?:\s|$)', caseSensitive: false);
 
 TextDraft draftFromOcr(List<OcrLine> lines) {
-  if (lines.isEmpty) return (text: '', layout: TextPageLayout.body);
+  if (lines.isEmpty) {
+    return const TextDraft(text: '', layout: TextPageLayout.body);
+  }
   final ordered = [...lines]
     ..sort((a, b) => a.bounds.center.dy.compareTo(b.bounds.center.dy));
   final numberColumn = ordered
@@ -74,10 +297,7 @@ TextDraft draftFromOcr(List<OcrLine> lines) {
               .length >=
           3;
   if (!likelyContents) {
-    return (
-      text: lines.map((line) => line.text).join('\n'),
-      layout: TextPageLayout.body,
-    );
+    return _bodyDraft(lines);
   }
 
   final paired = <OcrLine>{};
@@ -109,28 +329,118 @@ TextDraft draftFromOcr(List<OcrLine> lines) {
     results.add((y: line.bounds.center.dy, text: line.text));
   }
   results.sort((a, b) => a.y.compareTo(b.y));
-  return (
-    text: results.map((line) => line.text).join('\n'),
-    layout: TextPageLayout.contents,
+  return _formattedDraft([
+    for (final result in results)
+      (
+        text: result.text,
+        style: _contentsTitle.hasMatch(result.text.trim())
+            ? _heading | _bold | _center
+            : 0,
+      ),
+  ], TextPageLayout.contents);
+}
+
+TextDraft _bodyDraft(List<OcrLine> lines) {
+  final wide = lines.where((line) => line.bounds.width >= .32).toList();
+  final leftEdges = wide.map((line) => line.bounds.left).toList()..sort();
+  final rightEdges = wide.map((line) => line.bounds.right).toList()..sort();
+  final left = wide.isEmpty ? .10 : leftEdges[(wide.length - 1) ~/ 4];
+  final right = wide.isEmpty ? .90 : rightEdges[(wide.length - 1) * 3 ~/ 4];
+  final center = (left + right) / 2;
+  final width = right - left;
+  return _formattedDraft(
+    lines.map((line) {
+      final box = line.bounds;
+      final text = line.text.trim();
+      final centered =
+          box.width < width * .87 &&
+          (box.center.dx - center).abs() <= .035 &&
+          box.left > left + .035;
+      final rightAligned =
+          !centered &&
+          box.width < width * .67 &&
+          box.center.dx > center + .10 &&
+          (box.right - right).abs() <= .085;
+      final alignment = centered
+          ? _center
+          : rightAligned
+          ? _rightAlign
+          : 0;
+      final upper =
+          text.length <= 82 &&
+          text == text.toUpperCase() &&
+          text != text.toLowerCase();
+      final heading = _section.hasMatch(text) || (centered && upper);
+      final bold = heading || (text.length <= 100 && _article.hasMatch(text));
+      return (
+        text: text,
+        style: alignment | (heading ? _heading : 0) | (bold ? _bold : 0),
+      );
+    }),
+    TextPageLayout.body,
   );
 }
 
-List<TextRow> textRows(TextDraft draft) => [
-  for (final input in draft.text.trim().split('\n'))
-    _textRow(input.trim(), draft.layout),
-];
+TextDraft _formattedDraft(
+  Iterable<({String text, int style})> lines,
+  TextPageLayout layout,
+) {
+  final rows = lines.toList();
+  return TextDraft(
+    text: rows.map((row) => row.text).join('\n'),
+    layout: layout,
+    formats: [
+      for (final (i, row) in rows.indexed) ...[
+        if (i > 0) 0,
+        ...List.filled(row.text.length, row.style),
+      ],
+    ],
+  );
+}
 
-TextRow _textRow(String text, TextPageLayout layout) {
-  final title = _contentsTitle.hasMatch(text);
-  if (layout == TextPageLayout.contents && !title) {
-    final match = _leader.firstMatch(text);
-    if (match != null &&
-        match[1]!.trim().isNotEmpty &&
-        _digits.hasMatch(match[2]!)) {
-      return (text: match[1]!.trimRight(), title: false, pageNumber: match[2]);
+List<TextRow> textRows(TextDraft draft) {
+  var offset = 0;
+  final rows = <TextRow>[];
+  for (final input in draft.text.split('\n')) {
+    var text = input.trim();
+    final start = offset + input.length - input.trimLeft().length;
+    offset += input.length + 1;
+    final style = text.isEmpty
+        ? 0
+        : draft.formats.isEmpty
+        ? (_contentsTitle.hasMatch(text) ? _heading | _bold | _center : 0)
+        : draft.formats[start];
+    final title = style & _heading != 0;
+    String? number;
+    if (draft.layout == TextPageLayout.contents && !title) {
+      final match = _leader.firstMatch(text);
+      if (match != null &&
+          match[1]!.trim().isNotEmpty &&
+          _digits.hasMatch(match[2]!)) {
+        text = match[1]!.trimRight();
+        number = match[2];
+      }
     }
+    rows.add((
+      text: text,
+      title: title,
+      pageNumber: number,
+      alignment: number == null ? _textAlignment(style) : TextAlign.left,
+      runs: _runs(
+        draft.text,
+        start,
+        start + text.length,
+        (i) => (draft.formats.isEmpty ? style : draft.formats[i]) & _ink,
+      ),
+    ));
   }
-  return (text: text, title: title, pageNumber: null);
+  final first = rows.indexWhere((row) => row.text.isNotEmpty);
+  return first < 0
+      ? []
+      : rows.sublist(
+          first,
+          rows.lastIndexWhere((row) => row.text.isNotEmpty) + 1,
+        );
 }
 
 const _left = 25.0;
@@ -143,15 +453,16 @@ const _a4TextWidth = (210 - _left - _right) * PdfPageFormat.mm;
 Future<Uint8List> createTextPdf(
   List<TextDraft> drafts, {
   required TextDocumentFont family,
-  PdfFontPair? imported,
+  PdfFontFaces? imported,
 }) async {
   final path = 'assets/fonts/liberation/${family.asset}';
-  final regular =
-      imported?.regular ?? await rootBundle.load('$path-Regular.ttf');
-  final bold = imported?.bold ?? await rootBundle.load('$path-Bold.ttf');
   final document = pw.Document(creator: 'ScanPDF');
-  final font = PdfTtfFont(document.document, regular);
-  final header = PdfTtfFont(document.document, bold);
+  final faces = [
+    imported?.regular ?? await rootBundle.load('$path-Regular.ttf'),
+    imported?.bold ?? await rootBundle.load('$path-Bold.ttf'),
+    imported?.italic ?? await rootBundle.load('$path-Italic.ttf'),
+    imported?.boldItalic ?? await rootBundle.load('$path-BoldItalic.ttf'),
+  ].map((bytes) => PdfTtfFont(document.document, bytes)).toList();
   for (final draft in drafts.where((draft) => draft.text.trim().isNotEmpty)) {
     document.addPage(
       pw.MultiPage(
@@ -163,9 +474,8 @@ Future<Uint8List> createTextPdf(
           _vertical * PdfPageFormat.mm,
         ),
         maxPages: 1000,
-        build: (_) => textRows(
-          draft,
-        ).expand((row) => _pdfRows(row, font, header)).toList(),
+        build: (_) =>
+            textRows(draft).expand((row) => _pdfRows(row, faces)).toList(),
       ),
     );
   }
@@ -206,18 +516,18 @@ String embeddableFontName(ByteData bytes) {
   return face.fontName;
 }
 
-Iterable<pw.Widget> _pdfRows(TextRow row, PdfFont font, PdfFont header) sync* {
+Iterable<pw.Widget> _pdfRows(TextRow row, List<PdfFont> faces) sync* {
   if (row.text.isEmpty) {
     yield pw.SizedBox(height: 8);
     return;
   }
-  final active = row.title ? header : font;
   final size = row.title ? _titleSize : _textSize;
   final number = row.pageNumber == null ? '' : ' ${row.pageNumber}';
-  final numberWidth = active.stringMetrics(number).advanceWidth * size;
+  final numberFace = faces[row.runs.last.marks];
+  final numberWidth = numberFace.stringMetrics(number).advanceWidth * size;
   final wraps = _wrapPdfLine(
-    row.text,
-    active,
+    row.runs,
+    faces,
     size,
     _a4TextWidth - (number.isEmpty ? 0 : numberWidth + 20),
   ).toList();
@@ -233,20 +543,26 @@ Iterable<pw.Widget> _pdfRows(TextRow row, PdfFont font, PdfFont header) sync* {
     yield pw.CustomPaint(
       size: PdfPoint(_a4TextWidth, height),
       painter: (canvas, bounds) {
-        // Draw a whole line so PDF readers retain the literal spaces when copying text.
-        final advance = active.stringMetrics(line).advanceWidth * size;
+        final widths = [
+          for (final run in line)
+            faces[run.marks].stringMetrics(run.text).advanceWidth * size,
+        ];
+        final advance = widths.fold(0.0, (total, width) => total + width);
+        var x = switch (row.alignment) {
+          TextAlign.center => (bounds.x - advance) / 2,
+          TextAlign.right => bounds.x - advance,
+          _ => 0.0,
+        };
         final baseline = height - size;
         canvas.setFillColor(PdfColors.black);
-        canvas.drawString(
-          active,
-          size,
-          line,
-          row.title ? (bounds.x - advance) / 2 : 0,
-          baseline,
-        );
+        // Keep literal whitespace across font runs so selection and search retain it.
+        for (final (i, run) in line.indexed) {
+          canvas.drawString(faces[run.marks], size, run.text, x, baseline);
+          x += widths[i];
+        }
         if (last && number.isNotEmpty) {
           final numberX = bounds.x - numberWidth;
-          canvas.drawString(active, size, number, numberX, baseline);
+          canvas.drawString(numberFace, size, number, numberX, baseline);
           if (numberX - advance > 10) {
             canvas
               ..setStrokeColor(PdfColors.black)
@@ -262,28 +578,53 @@ Iterable<pw.Widget> _pdfRows(TextRow row, PdfFont font, PdfFont header) sync* {
   }
 }
 
-Iterable<String> _wrapPdfLine(
-  String text,
-  PdfFont font,
+Iterable<List<TextRun>> _wrapPdfLine(
+  List<TextRun> runs,
+  List<PdfFont> faces,
   double size,
   double maxWidth,
 ) sync* {
-  final letters = text.replaceAll(RegExp(r'\s+'), ' ').runes.toList();
+  final letters = <({int code, int marks})>[];
+  for (final run in runs) {
+    for (final code in run.text.replaceAll(RegExp(r'\s+'), ' ').runes) {
+      if (code != 32 || letters.isEmpty || letters.last.code != 32) {
+        letters.add((code: code, marks: run.marks));
+      }
+    }
+  }
   var start = 0;
   while (start < letters.length) {
     var end = start;
     var space = start;
     var width = 0.0;
     while (end < letters.length) {
-      width += font.glyphMetrics(letters[end]).advanceWidth * size;
+      final letter = letters[end];
+      width +=
+          faces[letter.marks].glyphMetrics(letter.code).advanceWidth * size;
       if (width > maxWidth && end > start) break;
-      if (letters[end] == 32) space = end;
+      if (letter.code == 32) space = end;
       end++;
     }
     if (end < letters.length && space > start) end = space;
-    yield String.fromCharCodes(letters.getRange(start, end));
+    final line = <TextRun>[];
+    var runStart = start;
+    while (runStart < end) {
+      final marks = letters[runStart].marks;
+      var next = runStart + 1;
+      while (next < end && letters[next].marks == marks) {
+        next++;
+      }
+      line.add((
+        text: String.fromCharCodes(
+          letters.getRange(runStart, next).map((letter) => letter.code),
+        ),
+        marks: marks,
+      ));
+      runStart = next;
+    }
+    yield line;
     start = end;
-    while (start < letters.length && letters[start] == 32) {
+    while (start < letters.length && letters[start].code == 32) {
       start++;
     }
   }
@@ -315,9 +656,9 @@ Uint8List createTextWord(
   final body = StringBuffer();
   for (final (index, draft)
       in drafts.where((draft) => draft.text.trim().isNotEmpty).indexed) {
-    if (index != 0) body.write('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
-    for (final row in textRows(draft)) {
+    for (final (rowIndex, row) in textRows(draft).indexed) {
       body.write('<w:p><w:pPr>');
+      if (index > 0 && rowIndex == 0) body.write('<w:pageBreakBefore/>');
       if (row.pageNumber != null) {
         body.write(
           '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="$rightTab"/></w:tabs>',
@@ -326,20 +667,24 @@ Uint8List createTextWord(
       body.write(
         '<w:spacing w:after="${row.title ? 160 : 80}" w:line="276" w:lineRule="auto"/>',
       );
-      if (row.title) body.write('<w:jc w:val="center"/>');
-      body.write(
-        '</w:pPr><w:r><w:rPr><w:rFonts w:ascii="${family.name}" w:hAnsi="${family.name}" '
-        'w:eastAsia="${family.name}" w:cs="${family.name}"/>',
-      );
-      if (row.title) body.write('<w:b/>');
-      body.write(
-        '<w:sz w:val="${((row.title ? _titleSize : _textSize) * 2).round()}"/>'
-        '<w:lang w:val="vi-VN"/></w:rPr><w:t xml:space="preserve">${_xmlText(row.text)}</w:t>',
-      );
-      if (row.pageNumber != null) {
-        body.write('<w:tab/><w:t>${row.pageNumber}</w:t>');
+      body.write('<w:jc w:val="${row.alignment.name}"/></w:pPr>');
+      for (final (i, run) in row.runs.indexed) {
+        body.write(
+          '<w:r><w:rPr><w:rFonts w:ascii="${family.name}" w:hAnsi="${family.name}" '
+          'w:eastAsia="${family.name}" w:cs="${family.name}"/>',
+        );
+        if (run.marks & _bold != 0) body.write('<w:b/>');
+        if (run.marks & _italic != 0) body.write('<w:i/>');
+        body.write(
+          '<w:sz w:val="${((row.title ? _titleSize : _textSize) * 2).round()}"/>'
+          '<w:lang w:val="vi-VN"/></w:rPr><w:t xml:space="preserve">${_xmlText(run.text)}</w:t>',
+        );
+        if (i == row.runs.length - 1 && row.pageNumber != null) {
+          body.write('<w:tab/><w:t>${row.pageNumber}</w:t>');
+        }
+        body.write('</w:r>');
       }
-      body.write('</w:r></w:p>');
+      body.write('</w:p>');
     }
   }
   final parts = {

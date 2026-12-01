@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +13,7 @@ import 'package:scanpdf/online/api_client.dart';
 import 'package:scanpdf/online/documents.dart';
 import 'package:scanpdf/online/session_store.dart';
 import 'package:scanpdf/scan_data.dart';
+import 'package:scanpdf/text_export.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const a = '11111111-1111-4111-8111-111111111111';
@@ -37,6 +39,102 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
   });
+
+  testWidgets(
+    'multi-page OCR retries a limited page and exports edits in order',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(430, 930);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final uploads = <int>[];
+      final loaded = <int>[];
+      final session = OnlineSession(
+        ScanApi(
+          base,
+          client: MockClient((request) async {
+            if (request.url.path.endsWith('/login')) return tokens(a, 'access');
+            expect(request.url.path, '/v1/ocr');
+            final page = request.bodyBytes.last;
+            uploads.add(page);
+            if (page == 2 && uploads.length == 2) {
+              return http.Response('{}', 429, headers: {'retry-after': '2'});
+            }
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'lines': [
+                    [page == 1 ? 'Mở đầu' : 'Nội dung', 0.1, 0.1, 0.8, 0.2],
+                  ],
+                }),
+              ),
+              200,
+            );
+          }),
+        ),
+      );
+      await session.login('a@example.com', 'test', remember: false);
+      final store = ScanStore(
+        await SharedPreferences.getInstance(),
+        inMemory: true,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TextExportScreen(
+            pageCount: 2,
+            loadPage: (index, {required maxSide, required quality}) async {
+              loaded.add(index);
+              return Uint8List.fromList([0xff, 0xd8, index + 1]);
+            },
+            session: session,
+            store: store,
+            owner: session.owner!,
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Nhận dạng chữ'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(loaded, isEmpty);
+      await tester.tap(find.text('Gửi để đọc chữ'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump();
+      expect(uploads, [1, 2]);
+      expect(find.textContaining('Tự đọc tiếp'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(loaded, [0, 1]);
+      expect(uploads, [1, 2, 2]);
+
+      await tester.tap(find.text('Trang 1'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Trang 2').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('text-1')),
+        'Đã soát chữ',
+      );
+      final italic = find.byTooltip('In nghiêng');
+      await tester.ensureVisible(italic);
+      await tester.tap(italic);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Xuất Word'));
+      await tester.pumpAndSettle();
+      final editor = tester.widget<EditableText>(find.byType(EditableText));
+      expect(editor.focusNode.hasFocus, isFalse);
+
+      final saved = store.list(session.owner!).single;
+      expect(saved.isWord, isTrue);
+      final bytes = await store.document(session.owner!, saved);
+      final xml = ZipDecoder().decodeBytes(bytes).findFile('word/document.xml');
+      final body = utf8.decode(xml!.content as List<int>);
+      expect(body, contains('Mở đầu'));
+      expect(body, contains('<w:i/>'));
+      expect(body.indexOf('Đã soát chữ'), greaterThan(body.indexOf('Mở đầu')));
+      expect(body, isNot(contains('Nội dung')));
+    },
+  );
 
   testWidgets('online registration signs in the new account directly', (
     tester,

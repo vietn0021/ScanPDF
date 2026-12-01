@@ -18,6 +18,7 @@ import 'online/documents.dart';
 import 'scan_data.dart';
 import 'pdf_tools.dart';
 import 'ocr.dart';
+import 'text_export.dart';
 
 enum SortScans {
   newest('Mới nhất'),
@@ -1559,7 +1560,12 @@ class _PdfViewerState extends State<PdfViewer> {
 
   Future<engine.PdfDocument> pdfDocument() {
     return _document ??= (() async {
-      return openPdf(await widget.store.pdf(widget.owner, doc));
+      try {
+        return await openPdf(await widget.store.pdf(widget.owner, doc));
+      } catch (_) {
+        _document = null;
+        rethrow;
+      }
     })();
   }
 
@@ -1636,6 +1642,39 @@ class _PdfViewerState extends State<PdfViewer> {
         context,
         SavedResult(store: widget.store, owner: widget.owner, doc: result),
       );
+    }
+  }
+
+  Future<void> exportPdfText() async {
+    if (busy) return;
+    final session = accountSession(context, widget.owner);
+    if (session == null) {
+      notice(context, 'Đăng nhập để dùng OCR trực tuyến.');
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final pdf = await pdfDocument();
+      if (!mounted) return;
+      if (pdf.pages.isEmpty) {
+        notice(context, 'PDF này không có trang để nhận dạng.');
+        return;
+      }
+      await screen<void>(
+        context,
+        TextExportScreen(
+          pageCount: pdf.pages.length,
+          loadPage: (index, {required maxSide, required quality}) =>
+              pdfPageJpeg(pdf.pages[index], maxSide: maxSide, quality: quality),
+          session: session,
+          store: widget.store,
+          owner: widget.owner,
+        ),
+      );
+    } catch (_) {
+      if (mounted) notice(context, 'Không thể mở PDF để nhận dạng chữ.');
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -1719,6 +1758,18 @@ class _PdfViewerState extends State<PdfViewer> {
                 onTap: () {
                   Navigator.pop(sheet);
                   unawaited(readCurrentPage());
+                },
+              ),
+            if (ocrAvailable)
+              ListTile(
+                leading: const Icon(Icons.text_fields),
+                title: const Text('OCR toàn bộ PDF'),
+                subtitle: const Text(
+                  'Sửa chữ từng trang và xuất Word hoặc PDF',
+                ),
+                onTap: () {
+                  Navigator.pop(sheet);
+                  unawaited(exportPdfText());
                 },
               ),
             if (canSaveCopy && !widget.store.inMemory)

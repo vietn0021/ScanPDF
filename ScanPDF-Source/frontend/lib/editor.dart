@@ -306,10 +306,13 @@ class _PagesScreenState extends State<PagesScreen> {
       notice(context, 'Đăng nhập và kết nối mạng để nhận dạng chữ.');
       return;
     }
+    final source = List.of(pages);
     await screen<void>(
       context,
       TextExportScreen(
-        pages: List.of(pages),
+        pageCount: source.length,
+        loadPage: (index, {required maxSide, required quality}) =>
+            renderPage(source[index], maxSide: maxSide, quality: quality),
         session: session,
         store: widget.store,
         owner: widget.owner,
